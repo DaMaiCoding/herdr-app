@@ -1,14 +1,15 @@
-// A Windows 11 notch / dynamic-island bar in its own native window, built with
-// herdr.openWindow and herdr.setWindowFrame.
+// The Windows 11 notch / dynamic-island bar in its own native window, built
+// with herdr.openWindow and herdr.setWindowFrame.
 //
-// Copy this folder to ~/.config/herdr-app/mods/notch-island (on Windows:
-// %USERPROFILE%\.config\herdr-app\mods\notch-island) and restart or save any
-// mod. Its copy in the layout opens the island window once and shows a small
-// "Island on" / "Open island" button (the window stays open until closed or
-// the app quits). Hover the island to expand it; leaving shrinks it back.
+// Herdr opens this window itself at start on Windows, unless settings.json has
+// "notch": false (Windows 11 only; the notch is part of herdr-app). It stays
+// open until closed or the app quits. Hover the island to expand it; leaving
+// shrinks it back.
 //
-// Edit mod.json to place the button elsewhere in the layout, e.g.
-// { "place": "none" } and add { "mod": "notch-island" } to a layout block.
+// A copy placed in a layout (a block with { "mod": "notch-island" }) shows a
+// small "Island on" / "Open island" button and opens the window if nothing
+// else has: handy after closing it, or on macOS and Linux where Herdr leaves
+// the notch off at start.
 
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
@@ -39,8 +40,8 @@ export default class NotchIsland extends View {
       });
       return;
     }
-    // The copy in the layout opens the island window once.
-    if (!windows().some((w) => w.mod === "notch-island")) this.open();
+    // A copy in the layout opens the island window once if nothing else has.
+    if (!(windows() ?? []).some((w) => w.mod === "notch-island")) this.open();
   }
 
   open() {
@@ -78,7 +79,7 @@ export default class NotchIsland extends View {
 
   anchor() {
     const t = theme();
-    const open = windows().some((w) => w.mod === "notch-island");
+    const open = (windows() ?? []).some((w) => w.mod === "notch-island");
     return h_flex()
       .size_full()
       .items_center()

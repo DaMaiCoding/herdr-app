@@ -988,6 +988,9 @@ impl AppWindow {
         // The first time the app opens: the frame's welcome (it sets
         // "frame.welcomed" when you start or skip).
         cx.defer_in(window, |this, window, cx| this.open_kept_windows(window, cx));
+        // Windows 11: the notch bar (settings.json `notch`), a mod window in the
+        // shipped `notch-island` mod.
+        cx.defer_in(window, |this, window, cx| this.sync_notch(window, cx));
         // 0.1.0 kept space colors under its own word.
         if mods::shared("space.colors").is_none()
             && let Some(c) = mods::shared("project.colors")
@@ -1228,6 +1231,7 @@ impl AppWindow {
             } else if self.publish_layout_options() {
                 self.refresh_snapshot_mods(cx);
             }
+            self.sync_notch(window, cx);
         }
         if programs_changed {
             self.publish(cx);
@@ -4887,6 +4891,29 @@ impl AppWindow {
                 inst.props["screen"] = screen.json();
             }
             self.spawn_mod_window(old.id, old.spec, inst, old.frame, screen, dir, display_id, runtime.clone(), cx);
+        }
+    }
+
+    /// Windows 11: opens the notch bar at start, or closes it, following
+    /// settings.json `notch` (on unless set to false). The window belongs to
+    /// the shipped `notch-island` mod; other platforms leave it to the mod.
+    fn sync_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(windows))]
+        {
+            let _ = (window, cx);
+        }
+        #[cfg(windows)]
+        {
+            let open: Vec<String> = self.mod_windows.values().filter(|entry| entry.inst.name == crate::mod_window::NOTCH_MOD).map(|entry| entry.id.clone()).collect();
+            if self.person.notch {
+                if open.is_empty() && self.view_mod(crate::mod_window::NOTCH_MOD).is_some() {
+                    self.open_mod_window(mods::new_window_id(), crate::mod_window::notch_spec(), window, cx);
+                }
+            } else {
+                for id in open {
+                    self.close_mod_window(&id, cx);
+                }
+            }
         }
     }
 

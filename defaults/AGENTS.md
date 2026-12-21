@@ -1070,6 +1070,13 @@ What's about the user, never a look:
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
+- `notch`: Windows only; the notch bar at the top of the screen (default
+  `true`). Herdr opens it at start as its own window, drawn by the shipped
+  `notch-island` mod (installed as `mods/notch-island`): a top-center
+  non-activating pill that expands on hover and collapses when the pointer
+  leaves. Set `false` to keep it closed; changes apply immediately. On macOS
+  and Linux it starts off; add a layout block `{ "mod": "notch-island" }` to
+  open it there.
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
   sent (on when absent; Settings → Privacy shows each report word for
   word, and `telemetry()` in mods). Once a day the app sends counts:
@@ -1172,7 +1179,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
-  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
+  `picker`, `peek`, and `notch-island` (the Windows 11 notch bar: Herdr opens it at
+  start on Windows; see settings.json `notch`), and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
@@ -1467,6 +1475,8 @@ All of it is in `herdr.d.ts`. In short:
   layout), guarded by `windows().some((w) => w.mod === "my-notch")`. It stays open until
   closed or the app quits, reopens on a mod runtime restart and hot-reloads with its mod.
   Windows 11 positions and resizes it natively; other platforms resize top-left anchored.
+  Herdr itself uses this for the Windows 11 notch bar: the shipped `notch-island` mod,
+  opened at start on Windows unless settings.json has `"notch": false`.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one

@@ -112,6 +112,16 @@ const MIN_SIZE: f32 = 1.0;
 const MAX_SIZE: f32 = 8192.0;
 const MAX_OFFSET: f32 = 32768.0;
 
+/// The shipped mod that draws the notch bar (defaults/mods/notch-island).
+pub const NOTCH_MOD: &str = "notch-island";
+
+/// The notch bar Herdr opens at start on Windows: the top-center of the
+/// primary screen, non-activating, collapsed to the mod's small size (its
+/// SMALL / TOP constants). Hovering expands it through `setWindowFrame`.
+pub fn notch_spec() -> Value {
+    json!({ "mod": NOTCH_MOD, "width": 176, "height": 30, "y": 6, "noActivate": true })
+}
+
 fn round2(n: f32) -> f32 {
     (n * 100.0).round() / 100.0
 }
@@ -431,6 +441,16 @@ mod tests {
         assert!(parse_spec(&json!({ "mod": "m", "height": 1 })).is_err());
         assert!(parse_spec(&json!({ "mod": "m", "width": 0, "height": 1 })).is_err());
         assert!(parse_spec(&json!({ "mod": "m", "width": 1, "height": 1, "placement": "top" })).is_err());
+    }
+
+    #[test]
+    fn notch_spec_is_a_top_center_non_activating_window() {
+        let spec = parse_spec(&notch_spec()).unwrap();
+        assert_eq!(spec.name, NOTCH_MOD);
+        assert_eq!(spec.placement, Placement::Notch);
+        assert!(spec.transparent && spec.always_on_top && !spec.focus && spec.no_activate && !spec.blur);
+        let s = screen(1920.0);
+        assert_eq!(spec.frame_on(&s), Frame { x: (1920.0 - 176.0) / 2.0, y: 6.0, width: 176.0, height: 30.0 });
     }
 
     #[test]
