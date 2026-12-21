@@ -36,7 +36,7 @@ const MARGIN_X = 20;
 // ---- palette (the old glass-dark theme) ------------------------------------
 const P = {
   bg: "#161618E6",
-  top: "#242426E8",
+  top: "#242426E6",
   fg: "#F4F4F6",
   dim: "#9A9AA2",
   rim: "#FFFFFF26",
@@ -103,6 +103,23 @@ function programName(a) {
   return p?.name ? p.name : formatApp(a.app);
 }
 
+// The program icon, the way the companion picked it: the program's own icon,
+// else its key, else a known app prefix from the shipped icon set, else the
+// generic agent glyph.
+const ICON_APPS = ["claude", "codex", "gemini", "kimi", "grok", "qoder", "cursor", "opencode", "copilot", "amp", "pi"];
+function iconInfo(a) {
+  const p = a.program || {};
+  let path = p.icon || "";
+  if (!path && p.key) path = `icons/${p.key}.svg`;
+  if (!path) {
+    const app = String(a.app ?? "").toLowerCase();
+    const hit = ICON_APPS.find((k) => app.startsWith(k));
+    path = `icons/${hit || "agent"}.svg`;
+  }
+  const color = p.color || p.tile || "#5B8DEF";
+  return { path, tint: !!p.tint, color, tile: color };
+}
+
 function expandedHeight(count) {
   const rows = Math.max(1, Math.min(count, MAX_AGENTS));
   const extra = count > MAX_AGENTS ? 18 : 0;
@@ -154,8 +171,8 @@ function shapeParams(w, h, pc, t) {
   const notchR = 12.5 + (limit - 12.5) * pc;
   const radius = pillR + (notchR - pillR) * t;
   const want = Math.min(16, pillR);
-  const roundR = t < 1 ? pillR : pillR + (want - pillR) * pc;
-  return { flare: flare * t, flareH: flareH * t, radius, roundR };
+  const roundR = pillR + (want - pillR) * Math.max(0, pc);
+  return { flare, flareH, radius, roundR };
 }
 
 function spring(pos, vel, target, k, zeta, dt) {
@@ -342,13 +359,15 @@ export default class NotchIsland extends View {
   // ---- notices -------------------------------------------------------------
   buildNotice(a, status) {
     const name = programName(a);
-    const where = a.space || a.title || "";
+    const where = a.space_name || a.title || "";
     const line = a.title || (status === "blocked" ? "有一个会话在等你" : "会话已完成");
+    const p = a.program || {};
+    const icon = p.icon || (p.key ? `icons/${p.key}.svg` : "");
     return {
       title: line,
-      body: where ? `${name} · ${where}` : name,
+      body: `${name} · ${where}`,
       level: status === "blocked" ? "attention" : "success",
-      icon: a.program?.icon || "",
+      icon,
       terminal: a.address || "",
     };
   }
@@ -487,7 +506,7 @@ export default class NotchIsland extends View {
 
   bgLayer(w, h, pc, t) {
     const ps = this.paths(w, h, pc, t);
-    const layer = div().absolute().top(0).left(0).w(MARGIN_X * 2 + w).h(h).relative();
+    const layer = div().absolute().top(0).left(0).w(MARGIN_X * 2 + w).h(h);
     if (ps.fill) {
       layer.child(
         window
@@ -505,27 +524,9 @@ export default class NotchIsland extends View {
   }
 
   iconEl(a, size) {
-    const p = a.program || {};
-    if (p.icon) {
-      if (p.tint) {
-        return svg(p.icon).size(size).flex_none().text_color(p.color || p.tile || "#5B8DEF");
-      }
-      return image(p.icon).size(size).flex_none();
-    }
-    const pname = programName(a);
-    const initial = (pname || "?").trim().charAt(0).toUpperCase() || "?";
-    return div()
-      .size(size)
-      .flex_none()
-      .rounded(Math.max(2, size * 0.28))
-      .bg(p.tile || p.color || "#5B8DEF")
-      .flex()
-      .items_center()
-      .justify_center()
-      .text_color("#FFFFFF")
-      .text_size(Math.max(7, size * 0.52))
-      .font_bold()
-      .child(initial);
+    const info = iconInfo(a);
+    if (info.tint) return svg(info.path).size(size).flex_none().text_color(info.color);
+    return image(info.path).size(size).flex_none();
   }
 
   // The working ring: an almost closed golden circle, bright at its head and
@@ -535,7 +536,7 @@ export default class NotchIsland extends View {
     const lw = 2;
     const rr = r - lw / 2;
     const span = TAU * 0.9;
-    const steps = 24;
+    const steps = 36;
     const box = div().w(r * 2).h(r * 2).flex_none().relative();
     for (let i = 0; i < steps; i++) {
       const t0 = i / steps;
@@ -615,7 +616,7 @@ export default class NotchIsland extends View {
     list.slice(0, max).forEach((a, i) => {
       const st = STATUS[a.status] ?? STATUS.idle;
       const name = programName(a);
-      const sub = a.space || a.pane_name || a.title || "";
+      const sub = a.space_name || a.pane_name || a.title || "";
       const label = sub ? `${name} · ${sub}` : name;
       const row = h_flex()
         .id(`notch-row-${a.address}`)
@@ -668,7 +669,7 @@ export default class NotchIsland extends View {
       .child(div().text_size(10.5).text_color(P.dim).child("点击打开 Herdr"));
   }
 
-  buttons(w) {
+  buttons(w, alpha) {
     const btn = (id, icon, color, right, tip) =>
       div()
         .id(id)
@@ -677,6 +678,7 @@ export default class NotchIsland extends View {
         .left(right ? w - 12 - 18 : 12)
         .size(18)
         .rounded(5)
+        .opacity(alpha)
         .flex()
         .items_center()
         .justify_center()
@@ -747,7 +749,7 @@ export default class NotchIsland extends View {
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .child(div().text_size(10.5).font_semibold().text_color(P.fg).whitespace_nowrap().child(line)),
+        .child(div().text_size(10.5).font_bold().text_color(P.fg).whitespace_nowrap().child(line)),
       halo,
       dot,
     ];
@@ -771,11 +773,10 @@ export default class NotchIsland extends View {
       .left(MARGIN_X)
       .w(w)
       .h(h)
-      .relative()
       .on_hover((hovered, cx) => this.onHover(hovered, cx))
       .on_click((_e, cx) => {
-        if (notice) return;
-        this.openHerdr(cx, "");
+        if (notice) this.clickNotice(notice, cx);
+        else this.openHerdr(cx, "");
       });
 
     if (!notice) body.child(this.header(w, expandedLook));
@@ -784,11 +785,11 @@ export default class NotchIsland extends View {
       body.child(this.footerEl(w, h, reveal));
     }
     if (expandedLook) {
-      for (const b of this.buttons(w)) body.child(b);
+      const buttonAlpha = this.expanded ? 1 : smoothstep(0.35, 0.8, pc);
+      for (const b of this.buttons(w, buttonAlpha)) body.child(b);
     }
     if (notice) {
       for (const el of this.noticeEl(w, notice)) body.child(el);
-      body.on_click((_e, cx) => this.clickNotice(notice, cx));
     }
 
     const canvasW = w + MARGIN_X * 2;

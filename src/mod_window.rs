@@ -287,7 +287,7 @@ pub fn native_frame_target(window: &Window) -> Option<isize> {
 }
 
 /// Windows: moves and resizes the window to its frame in physical pixels,
-/// outside GPUI's update (a deferred effect). A popup has no caption frame:
+/// outside the app update (a foreground task). A popup has no caption frame:
 /// clearing WS_CAPTION keeps the client area equal to the outer rectangle and
 /// stops DWM drawing a rounded border and shadow around the transparent
 /// canvas; the restyle also removes that frame.
@@ -472,7 +472,8 @@ mod tests {
         assert_eq!(spec.placement, Placement::Notch);
         assert!(spec.transparent && spec.always_on_top && !spec.focus && spec.no_activate && !spec.blur);
         let s = screen(1920.0);
-        assert_eq!(spec.frame_on(&s), Frame { x: (1920.0 - 176.0) / 2.0, y: 6.0, width: 176.0, height: 30.0 });
+        // The island is 163 wide with 20px shoulders on each side, docked to the top edge.
+        assert_eq!(spec.frame_on(&s), Frame { x: (1920.0 - 203.0) / 2.0, y: 0.0, width: 203.0, height: 30.0 });
     }
 
     #[test]

@@ -1073,8 +1073,9 @@ What's about the user, never a look:
 - `notch`: Windows only; the notch bar at the top of the screen (default
   `true`). Herdr opens it at start as its own window, drawn by the shipped
   `notch-island` mod (installed as `mods/notch-island`): a top-center
-  non-activating pill that expands on hover and collapses when the pointer
-  leaves. Set `false` to keep it closed; changes apply immediately. On macOS
+  non-activating notch (dark glass shape docked to the screen edge) that shows
+  the running agents and expands into a session list on hover, collapsing when
+  the pointer leaves. Set `false` to keep it closed; changes apply immediately. On macOS
   and Linux it starts off; add a layout block `{ "mod": "notch-island" }` to
   open it there.
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
