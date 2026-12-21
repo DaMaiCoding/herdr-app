@@ -642,7 +642,12 @@ pub struct AppWindow {
 impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
-        Self::with_file_events(core, requests, file_events, window, cx)
+        let w = Self::with_file_events(core, requests, file_events, window, cx);
+        // Windows 11: the notch bar at start (settings.json `notch`), a mod
+        // window in the shipped `notch-island` mod. Not in tests, which build
+        // the window through `with_file_events` to leave the desktop alone.
+        cx.defer_in(window, |this, window, cx| this.sync_notch(window, cx));
+        w
     }
 
     fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -988,9 +993,6 @@ impl AppWindow {
         // The first time the app opens: the frame's welcome (it sets
         // "frame.welcomed" when you start or skip).
         cx.defer_in(window, |this, window, cx| this.open_kept_windows(window, cx));
-        // Windows 11: the notch bar (settings.json `notch`), a mod window in the
-        // shipped `notch-island` mod.
-        cx.defer_in(window, |this, window, cx| this.sync_notch(window, cx));
         // 0.1.0 kept space colors under its own word.
         if mods::shared("space.colors").is_none()
             && let Some(c) = mods::shared("project.colors")
@@ -4819,9 +4821,11 @@ impl AppWindow {
         let Some(entry) = self.mod_windows.remove(id) else { return };
         let runtime = self.runtime.clone();
         let root = entry.root.clone();
-        let _ = entry.handle.update(cx, |_, window, cx| {
+        // `update_window`, not `handle.update`: the view's `close` hook reads the
+        // root entity, which must not be borrowed for the update.
+        let _ = cx.update_window(AnyWindowHandle::from(entry.handle), |_, window, cx| {
             if let Some(runtime) = &runtime {
-                runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, &mut *cx);
+                runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx);
             }
             window.remove_window();
         });
@@ -4838,9 +4842,9 @@ impl AppWindow {
         for entry in entries {
             let root = entry.root.clone();
             let runtime = runtime.clone();
-            let _ = entry.handle.update(cx, |_, window, cx| {
+            let _ = cx.update_window(AnyWindowHandle::from(entry.handle), |_, window, cx| {
                 if let Some(runtime) = &runtime {
-                    runtime.close_now(&root, deadline, window, &mut *cx);
+                    runtime.close_now(&root, deadline, window, cx);
                 }
                 window.remove_window();
             });
@@ -5236,9 +5240,9 @@ impl AppWindow {
         for entry in &previous_windows {
             let root = entry.root.clone();
             let old_runtime = old_runtime.clone();
-            let _ = entry.handle.update(cx, |_, window, cx| {
+            let _ = cx.update_window(AnyWindowHandle::from(entry.handle), |_, window, cx| {
                 if let Some(runtime) = &old_runtime {
-                    runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, &mut *cx);
+                    runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx);
                 }
                 window.remove_window();
             });
