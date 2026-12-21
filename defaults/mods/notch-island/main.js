@@ -32,6 +32,25 @@ const TOP_GAP = 6;
 // Room left and right of the island for the flared shoulders (and a soft
 // edge). The window is wider than the island; the island sits centred.
 const MARGIN_X = 20;
+// Room below the island for the soft drop shadow, as the companion's canvas
+// had (a blurred, slightly lowered copy of the outline). Stacked layers of
+// the outline inflated by `d` and drawn at alpha `a`, picked so the darkness
+// under the bottom edge matches the companion's blur (about 0.3 at the edge,
+// fading out over 19px).
+const SHADOW_PAD = 20;
+const SHADOW_DY = 1;
+const SHADOW_LAYERS = [
+  { d: 0, a: 0.0476 },
+  { d: 2, a: 0.0766 },
+  { d: 4, a: 0.0398 },
+  { d: 6, a: 0.058 },
+  { d: 8, a: 0.034 },
+  { d: 10, a: 0.036 },
+  { d: 12, a: 0.0166 },
+  { d: 14, a: 0.0194 },
+  { d: 16, a: 0.0141 },
+  { d: 18, a: 0.006 },
+];
 
 // ---- palette (the old glass-dark theme) ------------------------------------
 const P = {
@@ -206,6 +225,7 @@ export default class NotchIsland extends View {
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
+    this.shadowAlpha = 1;
     this.k = 330;
     this.zeta = 0.7;
     this.spin = 0;
@@ -237,7 +257,7 @@ export default class NotchIsland extends View {
     setWindowFrame(this.winId, {
       y: this.notice ? TOP_GAP : 0,
       width: this.bodyW + MARGIN_X * 2,
-      height: this.bodyH,
+      height: this.bodyH + SHADOW_PAD,
     });
   }
 
@@ -254,6 +274,7 @@ export default class NotchIsland extends View {
     this.targetH = h;
     this.k = k;
     this.zeta = zeta;
+    this.shadowAlpha = 0;
     if (
       Math.abs(this.bodyW - w) < 0.06 &&
       Math.abs(this.bodyH - h) < 0.06 &&
@@ -431,7 +452,7 @@ export default class NotchIsland extends View {
       let last = Date.now();
       let first = true;
       for (;;) {
-        const frameMs = this.animating ? 16 : this.spinning() || this.notice ? 33 : 100;
+        const frameMs = this.animating || this.shadowAlpha < 1 ? 16 : this.spinning() || this.notice ? 33 : 100;
         try {
           await cx.sleep(frameMs);
         } catch {
@@ -449,6 +470,10 @@ export default class NotchIsland extends View {
         try {
           if (this.animating) {
             this.stepAnim(dt);
+            dirty = true;
+          } else if (this.shadowAlpha < 1) {
+            // The shadow fades in over the settle, like the companion did.
+            this.shadowAlpha = Math.min(1, this.shadowAlpha + dt / 0.11);
             dirty = true;
           }
           if (this.spinning()) {
@@ -499,7 +524,29 @@ export default class NotchIsland extends View {
       fill = PathBuilder.fill().add_polygon(pts, true).build();
       rim = PathBuilder.stroke(1).add_polygon(pts, true).build();
     } catch {}
-    const out = { fill, rim };
+    // The companion drew a blurred, slightly lowered copy of the outline.
+    // Stack inflated copies at the fitted alphas above.
+    const shadows = [];
+    for (const layer of SHADOW_LAYERS) {
+      const d = layer.d;
+      const spts = morphPolygon(
+        MARGIN_X - d,
+        SHADOW_DY - d,
+        w + 2 * d,
+        h + 2 * d,
+        sp.flare + d,
+        sp.flareH,
+        sp.radius + d,
+        sp.roundR + d,
+        t,
+      );
+      let path = null;
+      try {
+        path = PathBuilder.fill().add_polygon(spts, true).build();
+      } catch {}
+      if (path) shadows.push({ path, a: layer.a });
+    }
+    const out = { fill, rim, shadows };
     if (this.shapeCache.size > 200) this.shapeCache.clear();
     this.shapeCache.set(key, out);
     return out;
@@ -507,7 +554,16 @@ export default class NotchIsland extends View {
 
   bgLayer(w, h, pc, t) {
     const ps = this.paths(w, h, pc, t);
-    const layer = div().absolute().top(0).left(0).w(MARGIN_X * 2 + w).h(h);
+    const layer = div().absolute().top(0).left(0).w(MARGIN_X * 2 + w).h(h + SHADOW_PAD);
+    if (this.shadowAlpha > 0.01 && ps.shadows.length) {
+      for (const s of ps.shadows) {
+        const a = Math.round(s.a * 255 * this.shadowAlpha);
+        if (a <= 0) continue;
+        layer.child(
+          window.paint_path(s.path, rgba(0, 0, 0, a)).absolute().top(0).left(0).size_full(),
+        );
+      }
+    }
     if (ps.fill) {
       layer.child(
         window
@@ -539,20 +595,49 @@ export default class NotchIsland extends View {
     const span = TAU * 0.9;
     const steps = 36;
     const box = div().w(r * 2).h(r * 2).flex_none().relative();
+    const pt = (a) => [r + rr * Math.cos(a), r + rr * Math.sin(a)];
+    // The companion's round caps overlapped, building the tail alpha up from
+    // 34/255 to about 0.4. The constant part of the arc is one continuous
+    // stroke (smooth); only the bright gradient near the head is segmented.
+    const headT = 0.72;
+    const headStep = Math.floor(steps * headT);
+    const tailAlpha = Math.round((1 - Math.pow(1 - 34 / 255, 4)) * 255);
+    let basePath = null;
+    try {
+      const b = PathBuilder.stroke(lw);
+      const p0 = pt(this.spin);
+      b.move_to(p0[0], p0[1]);
+      for (let i = 1; i <= headStep; i++) {
+        const p = pt(this.spin + span * (i / steps));
+        b.line_to(p[0], p[1]);
+      }
+      basePath = b.build();
+    } catch {}
+    if (basePath) {
+      box.child(
+        window
+          .paint_path(basePath, rgba(196, 166, 104, tailAlpha))
+          .absolute()
+          .top(0)
+          .left(0)
+          .size_full(),
+      );
+    }
     for (let i = 0; i < steps; i++) {
       const t0 = i / steps;
       const t1 = (i + 1) / steps;
-      const a0 = this.spin + span * t0;
-      const a1 = this.spin + span * t1;
-      const fade = Math.pow(clamp((t1 - 0.72) / 0.28, 0, 1), 1.3);
-      const alpha = Math.round(34 + 221 * fade);
+      if (t1 <= headT) continue;
+      const a0 = this.spin + span * t0 - 0.02;
+      const a1 = this.spin + span * t1 + 0.02;
+      const fade = Math.pow(clamp((t1 - headT) / (1 - headT), 0, 1), 1.3);
+      const baseA = (34 + 221 * fade) / 255;
+      const alpha = Math.round((1 - Math.pow(1 - baseA, 4)) * 255);
       const col = rgba(mix8(196, 245, fade), mix8(166, 218, fade), mix8(104, 158, fade), alpha);
+      const p0 = pt(a0);
+      const p1 = pt(a1);
       let path = null;
       try {
-        path = PathBuilder.stroke(lw)
-          .move_to(r + rr * Math.cos(a0), r + rr * Math.sin(a0))
-          .line_to(r + rr * Math.cos(a1), r + rr * Math.sin(a1))
-          .build();
+        path = PathBuilder.stroke(lw).move_to(p0[0], p0[1]).line_to(p1[0], p1[1]).build();
       } catch {}
       if (path) box.child(window.paint_path(path, col).absolute().top(0).left(0).size_full());
     }
@@ -805,7 +890,7 @@ export default class NotchIsland extends View {
     return div()
       .id("notch-canvas")
       .w(canvasW)
-      .h(h)
+      .h(h + SHADOW_PAD)
       .relative()
       .child(this.bgLayer(w, h, pc, t))
       .child(body);
