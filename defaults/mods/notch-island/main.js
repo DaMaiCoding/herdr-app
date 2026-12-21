@@ -198,6 +198,7 @@ export default class NotchIsland extends View {
     this.hovered = false;
     this.hoverEpoch = 0;
     this.pinned = true;
+    this.hoverBtn = null;
     this.bodyW = COLLAPSED_W;
     this.bodyH = COLLAPSED_H;
     this.targetW = COLLAPSED_W;
@@ -670,7 +671,7 @@ export default class NotchIsland extends View {
   }
 
   buttons(w, alpha) {
-    const btn = (id, icon, color, right, tip) =>
+    const btn = (id, icon, color, hoverColor, right, tip) =>
       div()
         .id(id)
         .absolute()
@@ -685,10 +686,18 @@ export default class NotchIsland extends View {
         .cursor_pointer()
         .tooltip(tip)
         .hover((s) => s.bg(P.buttonHover))
-        .child(svg(icon).size(14).flex_none().text_color(color));
+        .on_hover((hovered, cx) => {
+          if (hovered) this.hoverBtn = id;
+          else if (this.hoverBtn === id) this.hoverBtn = null;
+          cx.notify();
+        })
+        // The panel's own click opens Herdr; these buttons must not fall
+        // through to it.
+        .on_click((_e, cx) => cx.stop_propagation())
+        .child(svg(icon).size(14).flex_none().text_color(this.hoverBtn === id ? hoverColor : color));
     return [
-      btn("notch-settings-btn", "mods/notch-island/settings.svg", P.dim, false, "设置"),
-      btn("notch-pin-btn", "mods/notch-island/pin.svg", P.pin, true, "固定顶部"),
+      btn("notch-settings-btn", "mods/notch-island/settings.svg", P.dim, P.fg, false, "设置"),
+      btn("notch-pin-btn", "mods/notch-island/pin.svg", P.pin, P.pin, true, "固定顶部"),
     ];
   }
 
