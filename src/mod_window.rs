@@ -116,10 +116,11 @@ const MAX_OFFSET: f32 = 32768.0;
 pub const NOTCH_MOD: &str = "notch-island";
 
 /// The notch bar Herdr opens at start on Windows: the top-center of the
-/// primary screen, non-activating, collapsed to the mod's small size (its
-/// SMALL / TOP constants). Hovering expands it through `setWindowFrame`.
+/// primary screen, non-activating, collapsed to the mod's small size (the
+/// 163 x 30 island plus its 20 px shoulder margins on each side). Hovering
+/// expands it through `setWindowFrame`.
 pub fn notch_spec() -> Value {
-    json!({ "mod": NOTCH_MOD, "width": 176, "height": 30, "y": 6, "noActivate": true })
+    json!({ "mod": NOTCH_MOD, "width": 203, "height": 30, "y": 0, "noActivate": true })
 }
 
 fn round2(n: f32) -> f32 {
@@ -279,19 +280,26 @@ pub fn options(spec: &OpenSpec, screen: &Screen, frame: &Frame, display_id: Disp
     }
 }
 
-/// Moves and resizes the window to its frame. On Windows this positions it
-/// natively in physical pixels and refreshes its z-order; elsewhere only the
-/// size changes (the window keeps its top-left corner).
-pub fn apply_frame(window: &mut Window, screen: &Screen, frame: &Frame, always_on_top: bool, no_activate: bool) {
-    #[cfg(windows)]
-    {
-        win::apply_frame(window, screen, frame, always_on_top, no_activate);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (screen, always_on_top, no_activate);
-        window.resize(size(px(frame.width), px(frame.height)));
-    }
+/// Windows: the native handle of a mod window, to apply a frame later.
+#[cfg(windows)]
+pub fn native_frame_target(window: &Window) -> Option<isize> {
+    win::handle(window)
+}
+
+/// Windows: moves and resizes the window to its frame in physical pixels,
+/// outside GPUI's update (a deferred effect). A popup has no caption frame:
+/// clearing WS_CAPTION keeps the client area equal to the outer rectangle and
+/// stops DWM drawing a rounded border and shadow around the transparent
+/// canvas; the restyle also removes that frame.
+#[cfg(windows)]
+pub fn apply_native_frame(handle: isize, screen: &Screen, frame: &Frame, always_on_top: bool, no_activate: bool) {
+    win::apply_frame_handle(handle, screen, frame, always_on_top, no_activate);
+}
+
+/// Elsewhere only the size changes (the window keeps its top-left corner).
+#[cfg(not(windows))]
+pub fn apply_frame(window: &mut Window, _screen: &Screen, frame: &Frame, _always_on_top: bool, _no_activate: bool) {
+    window.resize(size(px(frame.width), px(frame.height)));
 }
 
 /// A mod window the app holds open.
@@ -334,8 +342,9 @@ mod win {
     use windows_sys::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-        SetWindowLongPtrW, SetWindowPos, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, USER_DEFAULT_SCREEN_DPI,
+        GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOOWNERZORDER, SetWindowLongPtrW, SetWindowPos, USER_DEFAULT_SCREEN_DPI, WS_CAPTION, WS_EX_APPWINDOW,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_POPUP,
     };
 
     /// The primary monitor's effective DPI as GPUI's `WindowsDisplay` computes it.
@@ -360,28 +369,41 @@ mod win {
         }
     }
 
+    pub(super) fn handle(window: &Window) -> Option<isize> {
+        hwnd(window).map(|h| h as isize)
+    }
+
     /// GPUI's logical pixels to Windows' physical pixels (the same rounding
     /// `Bounds::to_device_pixels` uses when it opens the window).
     fn device(logical: f32, scale: f32) -> i32 {
         (logical * scale).round() as i32
     }
 
-    pub(super) fn apply_frame(window: &mut Window, screen: &Screen, frame: &Frame, always_on_top: bool, no_activate: bool) {
-        let Some(hwnd) = hwnd(window) else { return };
+    pub(super) fn apply_frame_handle(handle: isize, screen: &Screen, frame: &Frame, always_on_top: bool, no_activate: bool) {
+        let hwnd = handle as HWND;
+        if unsafe { IsWindow(hwnd) } == 0 {
+            return;
+        }
         let x = device(screen.x + frame.x, screen.scale);
         let y = device(screen.y + frame.y, screen.scale);
         let width = device(frame.width, screen.scale).max(1);
         let height = device(frame.height, screen.scale).max(1);
         unsafe {
-            // A tool window: no taskbar button and no Alt-Tab entry.
+            // A frameless popup tool window: no taskbar button, no Alt-Tab
+            // entry and no DWM caption frame around the transparent canvas.
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let wanted_style = (style & !WS_CAPTION) | WS_POPUP;
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let mut wanted = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+            let mut wanted_ex = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW & !WS_EX_WINDOWEDGE;
             if no_activate {
-                wanted |= WS_EX_NOACTIVATE;
+                wanted_ex |= WS_EX_NOACTIVATE;
             }
-            let restyled = wanted != ex;
-            if restyled {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted as isize);
+            let restyled = wanted_style != style || wanted_ex != ex;
+            if wanted_style != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, wanted_style as isize);
+            }
+            if wanted_ex != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted_ex as isize);
             }
             let after = if always_on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
             let mut flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;

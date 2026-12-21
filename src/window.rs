@@ -4805,14 +4805,28 @@ impl AppWindow {
         let Some(root) = created else { return };
         let close_id = id.clone();
         // The window exists: apply the exact frame (native z-order and style on
-        // Windows) and forget it if the person closes it (Alt+F4, the OS).
+        // Windows) and forget it if the person closes it (Alt+F4, the OS). The
+        // native move runs in a deferred effect, outside the window update, so
+        // GPUI handles the resulting WM_SIZE and relayouts.
+        #[cfg(windows)]
+        let mut native = None;
         let _ = handle.update(cx, |_, window, cx| {
+            #[cfg(windows)]
+            {
+                native = crate::mod_window::native_frame_target(window);
+            }
+            #[cfg(not(windows))]
             crate::mod_window::apply_frame(window, &screen, &frame, spec.always_on_top, spec.no_activate);
             window.on_window_should_close(&*cx, move |_, _| {
                 mods::request(Request::CloseWindow { id: close_id.clone() });
                 true
             });
         });
+        #[cfg(windows)]
+        if let Some(native) = native {
+            let (always_on_top, no_activate) = (spec.always_on_top, spec.no_activate);
+            cx.defer(move |_| crate::mod_window::apply_native_frame(native, &screen, &frame, always_on_top, no_activate));
+        }
         self.mod_windows.insert(id.clone(), crate::mod_window::ModWindow { id, inst, spec, copy, root, handle, frame, screen });
         self.publish_mod_windows(cx);
     }
@@ -4865,12 +4879,31 @@ impl AppWindow {
         entry.frame = moved;
         let screen = entry.screen;
         let (always_on_top, no_activate) = (entry.spec.always_on_top, entry.spec.no_activate);
-        let result = entry.handle.update(cx, |_, window, _cx| {
-            crate::mod_window::apply_frame(window, &screen, &moved, always_on_top, no_activate);
-        });
-        if result.is_err() {
-            // The window was closed outside the app (Alt+F4).
-            self.mod_windows.remove(id);
+        let handle = entry.handle;
+        #[cfg(windows)]
+        {
+            // Ask for the window's native handle in an update, then move it in
+            // a deferred effect: calling SetWindowPos inside an update makes
+            // the re-entrant WM_SIZE unable to update this same window.
+            match handle.update(cx, |_, window, _cx| crate::mod_window::native_frame_target(window)) {
+                Ok(Some(native)) => {
+                    cx.defer(move |_| crate::mod_window::apply_native_frame(native, &screen, &moved, always_on_top, no_activate));
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    // The window was closed outside the app (Alt+F4).
+                    self.mod_windows.remove(id);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let result = handle.update(cx, |_, window, _cx| {
+                crate::mod_window::apply_frame(window, &screen, &moved, always_on_top, no_activate);
+            });
+            if result.is_err() {
+                self.mod_windows.remove(id);
+            }
         }
         self.publish_mod_windows(cx);
     }
