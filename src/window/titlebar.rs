@@ -210,7 +210,9 @@ impl AppWindow {
         match name {
             "window.close" => {
                 self.drain_documents(window, cx);
-                self.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                self.close_mod_windows(deadline, cx);
+                self.close_mods_now(deadline, window, cx);
                 crate::place::save(window, cx);
                 window.remove_window();
             }

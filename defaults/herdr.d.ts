@@ -345,6 +345,78 @@ export function window(): {
   visible: boolean;
 } | null;
 
+/** A mod-owned OS window outside the Herdr window: frameless, not in the taskbar or Alt-Tab,
+ *  always on top (by default) and shown without taking the keyboard. The mod draws it with
+ *  its own view, like an overlay; that copy gets `props().window` (the window's id) and
+ *  `props().screen` ({ width, height, scale, workArea: { x, y, width, height } }, logical
+ *  pixels relative to the screen's top-left corner).
+ *
+ *  `placement: "notch"` pins the window to the top-center of the screen: x is computed from
+ *  `width` and `y` is the distance from the top edge (0 by default); resizing re-centers it.
+ *  That is what a notch/dynamic-island bar wants: draw the island in a transparent window and
+ *  grow its width/height on hover with setWindowFrame. `"free"` puts it at x/y from the
+ *  screen's top-left corner.
+ *
+ *  `transparent` (default true) gives per-pixel alpha so only what the mod draws shows;
+ *  `false` makes it opaque and `blur: true` gives it a blurred (acrylic) backdrop.
+ *  `focus: true` takes the keyboard when it opens; `noActivate: true` keeps clicks from
+ *  activating it. Windows positions and resizes the window natively; other platforms resize
+ *  but stack windows top-left anchored. A window stays open until closeWindow or the app quits.
+ *  Throws if the spec is invalid (no `mod`, `width` or `height`); a mod folder without a
+ *  view is logged and no window opens. */
+export function openWindow(spec: ModWindowSpec): string;
+
+/** A spec for openWindow. */
+export interface ModWindowSpec {
+  /** A mod folder with a view (main.js). */
+  mod: string;
+  props?: Record<string, unknown>;
+  /** Logical pixels. */
+  width: number;
+  height: number;
+  /** "notch" (default): top-center of the screen. "free": at x/y. */
+  placement?: "notch" | "free";
+  /** Logical pixels from the screen's top-left corner ("free", and y for "notch"). */
+  x?: number;
+  y?: number;
+  /** Per-pixel transparent background (default true). */
+  transparent?: boolean;
+  /** Blurred (acrylic) backdrop; implies transparent. Default false. */
+  blur?: boolean;
+  /** Stay above other windows (default true). */
+  alwaysOnTop?: boolean;
+  /** Take the keyboard when it opens (default false: shown without activating). */
+  focus?: boolean;
+  /** Clicks don't activate the window (default false). */
+  noActivate?: boolean;
+}
+
+/** One open mod window, from windows(). */
+export interface ModWindowInfo {
+  id: string;
+  mod: string;
+  placement: "notch" | "free";
+  /** Its frame now, logical pixels relative to its screen's top-left corner. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  alwaysOnTop: boolean;
+}
+
+/** Every open mod window (from openWindow). Live: a copy that reads it re-renders when a window
+ *  opens, closes or moves. Use it to open a window only once (e.g. a notch bar reloaded with its
+ *  layout): `if (!windows().some((w) => w.mod === "my-notch")) openWindow({ ... })`. */
+export function windows(): ModWindowInfo[];
+
+/** Closes a mod window opened with openWindow, running its mod copy's close(). */
+export function closeWindow(id: string): null;
+
+/** Moves or resizes a mod window; fields left out keep their value. In "notch" placement x
+ *  stays centered (a passed x is ignored): set width/height to grow or shrink a notch bar and
+ *  it stays centered at the top. Returns null immediately; read windows() for where it landed. */
+export function setWindowFrame(id: string, frame: { x?: number; y?: number; width?: number; height?: number }): null;
+
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
  *  call wins, whichever mod made it; null restores "Herdr". It doesn't outlive the app, so set it
  *  again when your mod starts. Call it when the title changes, not on every render. */

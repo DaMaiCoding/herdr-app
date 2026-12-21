@@ -37,8 +37,8 @@ terminal inside a block, run any app command, run programs (`exec`) and
 fetch URLs, keep state per mod or shared between mods, animate natively.
 
 You can't: use HTML, CSS, a web view, Node APIs or `setTimeout`; draw
-outside your block except through overlays; change how a terminal itself
-draws text; read or change other mods' code at run time.
+outside your block except through overlays or a mod window (`openWindow`);
+change how a terminal itself draws text; read or change other mods' code at run time.
 
 ## What mods are written in
 
@@ -1448,6 +1448,25 @@ All of it is in `herdr.d.ts`. In short:
   drops Herdr's border, corners and shadow so the mod draws its own.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Alerts. In-app delivery uses the layout's toast mod.
+- Mod windows: `openWindow({ mod, props, width, height, placement: "notch" | "free", x, y,
+  transparent, blur, alwaysOnTop, focus, noActivate })` opens a native OS window outside
+  the Herdr window, drawn by its own copy of the mod; returns its id. That copy gets
+  `props().window` = id and `props().screen` = `{ width, height, scale, workArea: { x, y,
+  width, height } }` (logical px). It is frameless, not in the taskbar or Alt-Tab, always
+  on top (by default), shown without taking the keyboard, and transparent by default.
+  `placement: "notch"` (the default) pins it to the top-center of the screen: x is
+  computed from `width` and `y` is the distance from the top edge (0 by default);
+  resizing re-centers it. That is the building block for a Windows 11 notch/dynamic
+  island bar: draw the island in a transparent window and grow its width/height on hover
+  (`.on_hover` on the root) with `setWindowFrame(id, { width, height })`, then shrink it
+  when the pointer leaves. `placement: "free"` puts it at x/y from the screen's top-left.
+  `windows()` lists open mod windows (live: a copy that reads it re-renders when one
+  opens, closes or moves); `setWindowFrame(id, { x?, y?, width?, height? })` moves or
+  resizes one; `closeWindow(id)` closes it and runs its copy's `close()`. A mod window is
+  not a layout copy: open it once from any loaded copy of the mod (e.g. its block in the
+  layout), guarded by `windows().some((w) => w.mod === "my-notch")`. It stays open until
+  closed or the app quits, reopens on a mod runtime restart and hot-reloads with its mod.
+  Windows 11 positions and resizes it natively; other platforms resize top-left anchored.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one

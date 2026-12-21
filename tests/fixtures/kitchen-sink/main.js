@@ -140,6 +140,10 @@ import {
   keys,
   openOverlay,
   closeOverlay,
+  openWindow,
+  setWindowFrame,
+  closeWindow,
+  windows,
   notify,
   props as herdrProps,
   shared,
@@ -468,6 +472,10 @@ export default class KitchenSink extends View {
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
     closeOverlay(overlayId);
+    void windows();
+    const windowId = openWindow({ mod: "kitchen-sink", width: 120, height: 40 });
+    setWindowFrame(windowId, { width: 160, height: 48 });
+    closeWindow(windowId);
     notify({ title: "Kitchen Sink", body: "Loaded", level: "info" });
     void herdrProps();
     setShared("ks-key", { ok: true });

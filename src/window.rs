@@ -536,6 +536,8 @@ pub struct AppWindow {
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
+    /// Mod-owned OS windows (`herdr.openWindow`), by id (mod_window.rs).
+    mod_windows: HashMap<String, crate::mod_window::ModWindow>,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
@@ -678,6 +680,7 @@ impl AppWindow {
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
+            mod_windows: HashMap::new(),
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -776,7 +779,9 @@ impl AppWindow {
             }
             let _ = closing.update(cx, |this, cx| {
                 this.drain_documents(window, cx);
-                this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                this.close_mod_windows(deadline, cx);
+                this.close_mods_now(deadline, window, cx);
             });
             crate::place::save(window, cx);
             true
@@ -2186,6 +2191,12 @@ impl AppWindow {
                         // A mod earlier in the frame may already have used the prior value.
                         cx.defer(move |cx| cx.notify(view));
                     }
+                }
+            }
+            // Mod-owned windows have their own copy; refresh it in its own window.
+            for entry in self.mod_windows.values() {
+                if changed(entry.copy) {
+                    let _ = runtime.refresh(&entry.root, cx);
                 }
             }
         }
@@ -4725,11 +4736,168 @@ impl AppWindow {
         self.reload_config(window, cx);
     }
 
+    /// Opens a mod-owned OS window (`herdr.openWindow`). The window gets its
+    /// own copy of the mod, with `props().window` and `props().screen`.
+    fn open_mod_window(&mut self, id: String, spec: Value, window: &Window, cx: &mut Context<Self>) {
+        let spec = match crate::mod_window::parse_spec(&spec) {
+            Ok(spec) => spec,
+            Err(error) => {
+                tracing::warn!("openWindow: {error}");
+                return;
+            }
+        };
+        let Some(dir) = self.view_mod(&spec.name).map(|folder| folder.dir.clone()) else {
+            tracing::warn!("openWindow: no mod with a view named {}", spec.name);
+            return;
+        };
+        let Some(runtime) = self.runtime.clone() else { return };
+        let Some(display) = cx.primary_display() else {
+            tracing::warn!("openWindow: no screen to open on");
+            return;
+        };
+        let screen = crate::mod_window::Screen::from_display(display.as_ref(), crate::mod_window::primary_scale(window));
+        let frame = spec.frame_on(&screen);
+        let display_id = display.id();
+        let mut props = spec.props.clone();
+        props["window"] = Value::String(id.clone());
+        props["screen"] = screen.json();
+        let inst = Instance { name: spec.name.clone(), props };
+        if self.mod_windows.contains_key(&id) {
+            self.close_mod_window(&id, cx);
+        }
+        self.spawn_mod_window(id, spec, inst, frame, screen, dir, display_id, runtime, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_mod_window(
+        &mut self,
+        id: String,
+        spec: crate::mod_window::OpenSpec,
+        inst: Instance,
+        frame: crate::mod_window::Frame,
+        screen: crate::mod_window::Screen,
+        dir: PathBuf,
+        display_id: DisplayId,
+        runtime: Rc<ShellRuntime>,
+        cx: &mut Context<Self>,
+    ) {
+        let copy = mods::prepare_load(&inst);
+        let options = crate::mod_window::options(&spec, &screen, &frame, display_id);
+        let mut created = None;
+        let loader = runtime.clone();
+        let handle = match cx.open_window(options, |window, cx| {
+            let root = loader.load(&dir, window, cx);
+            created = Some(root.clone());
+            root
+        }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                tracing::warn!("openWindow {}: {error:#}", spec.name);
+                return;
+            }
+        };
+        let Some(root) = created else { return };
+        let close_id = id.clone();
+        // The window exists: apply the exact frame (native z-order and style on
+        // Windows) and forget it if the person closes it (Alt+F4, the OS).
+        let _ = handle.update(cx, |_, window, cx| {
+            crate::mod_window::apply_frame(window, &screen, &frame, spec.always_on_top, spec.no_activate);
+            window.on_window_should_close(&*cx, move |_, _| {
+                mods::request(Request::CloseWindow { id: close_id.clone() });
+                true
+            });
+        });
+        self.mod_windows.insert(id.clone(), crate::mod_window::ModWindow { id, inst, spec, copy, root, handle, frame, screen });
+        self.publish_mod_windows(cx);
+    }
+
+    fn close_mod_window(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.mod_windows.remove(id) else { return };
+        let runtime = self.runtime.clone();
+        let root = entry.root.clone();
+        let _ = entry.handle.update(cx, |_, window, cx| {
+            if let Some(runtime) = &runtime {
+                runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, &mut *cx);
+            }
+            window.remove_window();
+        });
+        self.publish_mod_windows(cx);
+    }
+
+    /// Closes every mod window (the main window closing, quitting, or a restart).
+    pub(crate) fn close_mod_windows(&mut self, deadline: std::time::Instant, cx: &mut Context<Self>) {
+        if self.mod_windows.is_empty() {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let entries: Vec<crate::mod_window::ModWindow> = self.mod_windows.drain().map(|(_, window)| window).collect();
+        for entry in entries {
+            let root = entry.root.clone();
+            let runtime = runtime.clone();
+            let _ = entry.handle.update(cx, |_, window, cx| {
+                if let Some(runtime) = &runtime {
+                    runtime.close_now(&root, deadline, window, &mut *cx);
+                }
+                window.remove_window();
+            });
+        }
+        self.publish_mod_windows(cx);
+    }
+
+    fn set_mod_window_frame(&mut self, id: &str, frame: Value, cx: &mut Context<Self>) {
+        let change = crate::mod_window::parse_frame_change(&frame);
+        let Some(entry) = self.mod_windows.get_mut(id) else {
+            tracing::debug!("setWindowFrame: no mod window {id}");
+            return;
+        };
+        let moved = crate::mod_window::moved(entry.spec.placement, &entry.screen, entry.frame, &change);
+        if moved == entry.frame {
+            return;
+        }
+        entry.frame = moved;
+        let screen = entry.screen;
+        let (always_on_top, no_activate) = (entry.spec.always_on_top, entry.spec.no_activate);
+        let result = entry.handle.update(cx, |_, window, _cx| {
+            crate::mod_window::apply_frame(window, &screen, &moved, always_on_top, no_activate);
+        });
+        if result.is_err() {
+            // The window was closed outside the app (Alt+F4).
+            self.mod_windows.remove(id);
+        }
+        self.publish_mod_windows(cx);
+    }
+
+    fn publish_mod_windows(&self, cx: &mut Context<Self>) {
+        let list: Vec<Value> = self.mod_windows.values().map(|window| window.json()).collect();
+        if mods::publish_windows(Value::Array(list)) {
+            self.refresh_snapshot_mods(cx);
+        }
+    }
+
+    /// Reopens the mod windows that were open before a runtime restart, each
+    /// with a fresh copy of its mod on the new runtime.
+    fn reopen_mod_windows(&mut self, previous: Vec<crate::mod_window::ModWindow>, runtime: &Rc<ShellRuntime>, window: &Window, cx: &mut Context<Self>) {
+        let Some(display) = cx.primary_display() else { return };
+        let display_id = display.id();
+        let screen = crate::mod_window::Screen::from_display(display.as_ref(), crate::mod_window::primary_scale(window));
+        for old in previous {
+            let Some(dir) = self.view_mod(&old.inst.name).map(|folder| folder.dir.clone()) else { continue };
+            let mut inst = old.inst.clone();
+            if inst.props.is_object() {
+                inst.props["screen"] = screen.json();
+            }
+            self.spawn_mod_window(old.id, old.spec, inst, old.frame, screen, dir, display_id, runtime.clone(), cx);
+        }
+    }
+
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
+            Request::OpenWindow { id, spec } => self.open_mod_window(id, spec, window, cx),
+            Request::CloseWindow { id } => self.close_mod_window(&id, cx),
+            Request::SetWindowFrame { id, frame } => self.set_mod_window_frame(&id, frame, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
@@ -4788,6 +4956,7 @@ impl AppWindow {
                     Some(_) => Some("layout".to_owned()),
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
                 }).collect::<Vec<_>>(),
+                "windows": self.mod_windows.values().map(|entry| entry.json()).collect::<Vec<_>>(),
                 "errors": errors,
             });
         }
@@ -4967,6 +5136,24 @@ impl AppWindow {
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
+        // Mod windows run their own copy of the mod: reload it in place.
+        let targets: Vec<(String, Entity<ShellRoot>, AnyWindowHandle)> = self
+            .mod_windows
+            .values()
+            .filter(|entry| edited.contains(&entry.inst.name))
+            .map(|entry| (entry.id.clone(), entry.root.clone(), AnyWindowHandle::from(entry.handle)))
+            .collect();
+        for (id, root, handle) in targets {
+            match handle.update(cx, |_, window, cx| runtime.reload_now(&root, window, cx)) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!("mod reload failed in window {id}: {error:#}"),
+                Err(_) => {
+                    // The window is gone; forget it.
+                    self.mod_windows.remove(&id);
+                    self.publish_mod_windows(cx);
+                }
+            }
+        }
     }
 
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -5015,6 +5202,21 @@ impl AppWindow {
         for slot in slots {
             self.remove_copy(&slot, window, cx);
         }
+        // Mod windows run the old runtime too: close them and reopen them on the
+        // fresh one once it is in place.
+        let previous_windows: Vec<crate::mod_window::ModWindow> = self.mod_windows.drain().map(|(_, entry)| entry).collect();
+        let old_runtime = self.runtime.clone();
+        for entry in &previous_windows {
+            let root = entry.root.clone();
+            let old_runtime = old_runtime.clone();
+            let _ = entry.handle.update(cx, |_, window, cx| {
+                if let Some(runtime) = &old_runtime {
+                    runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, &mut *cx);
+                }
+                window.remove_window();
+            });
+        }
+        let fresh_for_windows = fresh.clone();
         self.runtime = Some(fresh);
         // A failure in the fresh VM gets reported, not retried forever.
         self.restarting_mods = true;
@@ -5033,6 +5235,7 @@ impl AppWindow {
         }
         self.sync(window, cx);
         self.restarting_mods = false;
+        self.reopen_mod_windows(previous_windows, &fresh_for_windows, window, cx);
         if self.copies.values().any(|c| c.error.is_some()) {
             self.load_recovery = Some(Instant::now());
             self.failed_loads.extend(self.copies.values().filter(|c| c.error.is_some()).map(|c| c.inst.name.clone()));

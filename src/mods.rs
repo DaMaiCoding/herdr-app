@@ -548,6 +548,11 @@ pub enum Request {
     Run { name: String, args: Value },
     OpenOverlay { id: String, spec: Value },
     CloseOverlay { id: String },
+    /// A mod-owned OS window outside the Herdr window (mod_window.rs).
+    OpenWindow { id: String, spec: Value },
+    CloseWindow { id: String },
+    /// Moves or resizes a mod window: `{ x?, y?, width?, height? }`.
+    SetWindowFrame { id: String, frame: Value },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -731,6 +736,7 @@ thread_local! {
     static REVISIONS: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     static COPY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static OVERLAY_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static WINDOW_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 pub struct Snapshot {
@@ -749,12 +755,14 @@ pub struct Snapshot {
     pub floats: Value,
     /// { platform, titlebar, buttons, maximized, fullscreen, active, visible }.
     pub window: Value,
+    /// Open mod-owned OS windows: { id, mod, placement, x, y, width, height, alwaysOnTop }.
+    pub windows: Value,
 }
 
 impl Default for Snapshot {
     /// Lists start empty, never null, so mods can map over them right away.
     fn default() -> Self {
-        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null }
+        Snapshot { layout: Value::Null, layout_options: json!({}), unavailable_layout_options: json!({}), spaces: json!([]), machines: json!([]), agents: json!([]), panes: json!([]), program_backgrounds: HashMap::new(), terminals: json!([]), focused: Value::Null, floats: json!({}), window: Value::Null, windows: json!([]) }
     }
 }
 
@@ -901,6 +909,9 @@ pub fn publish_floats(v: Value) -> bool {
 }
 pub fn publish_window(v: Value) -> bool {
     publish("window", |s| (std::mem::replace(&mut s.window, v.clone()), v))
+}
+pub fn publish_windows(v: Value) -> bool {
+    publish("windows", |s| (std::mem::replace(&mut s.windows, v.clone()), v))
 }
 pub fn publish_focused(mut v: Value) -> bool {
     publish("focused", |s| {
@@ -1051,6 +1062,13 @@ pub fn new_overlay_id() -> String {
     OVERLAY_SEQ.with(|s| {
         s.set(s.get() + 1);
         format!("o{}", s.get())
+    })
+}
+
+pub fn new_window_id() -> String {
+    WINDOW_SEQ.with(|s| {
+        s.set(s.get() + 1);
+        format!("w{}", s.get())
     })
 }
 
@@ -1606,6 +1624,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(to_host(&Value::Array(list)))
         })
         .function("window", reader(reads.clone(), "window", |s| &s.window))
+        .function("windows", reader(reads.clone(), "windows", |s| &s.windows))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))
         .function("keys", |_| {
@@ -1628,6 +1647,23 @@ fn module(inst: Instance, copy: u64) -> HostModule {
         })
         .function("closeOverlay", |a| {
             request(Request::CloseOverlay { id: a.string(0)?.to_owned() });
+            Ok(HostValue::Null)
+        })
+        .function("openWindow", |a| {
+            let spec = from_host(a.value(0)?);
+            crate::mod_window::parse_spec(&spec).map_err(HostError::new)?;
+            let id = new_window_id();
+            request(Request::OpenWindow { id: id.clone(), spec });
+            Ok(id.into())
+        })
+        .function("closeWindow", |a| {
+            request(Request::CloseWindow { id: a.string(0)?.to_owned() });
+            Ok(HostValue::Null)
+        })
+        .function("setWindowFrame", |a| {
+            let id = a.string(0)?.to_owned();
+            let frame = from_host(a.value(1)?);
+            request(Request::SetWindowFrame { id, frame });
             Ok(HostValue::Null)
         })
         .function("notify", |a| {
