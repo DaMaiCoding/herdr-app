@@ -87,6 +87,8 @@ impl Cut {
 
 pub(super) struct Cover {
     cut: Cut,
+    /// The cut rounds a frame that draws its own rounded corners (`radius`).
+    rounded: bool,
     paint: RefCell<Contents>,
 }
 
@@ -130,6 +132,25 @@ fn matching_focus_background(node: &Node, outside: Hsla) -> bool {
         .is_none_or(|color| settings::try_color(color) == Some(outside))
 }
 
+/// The flat colour behind a node's children: its own opaque solid background
+/// when it paints one, the enclosing colour when it paints none, or None for a
+/// translucent, gradient or image background.
+pub(super) fn backdrop_under(enclosing: Option<Hsla>, node: &Node, focused: bool) -> Option<Hsla> {
+    let focus = node.focus.as_ref().filter(|_| focused).and_then(|focus| focus.background.as_deref());
+    if let Some(name) = focus {
+        let color = c(name);
+        return (color.a == 1.).then_some(color);
+    }
+    match &node.background {
+        None => enclosing,
+        Some(Paint::Color(name)) => {
+            let color = c(name);
+            (color.a == 1.).then_some(color)
+        }
+        Some(_) => None,
+    }
+}
+
 impl Cover {
     pub(super) fn new(node: &Node, scope: Scope<'_>) -> Option<Rc<Self>> {
         let corners = node.corners.as_ref()?;
@@ -142,8 +163,27 @@ impl Cover {
     fn from_cut(cut: Cut) -> Rc<Self> {
         Rc::new(Self {
             cut,
+            rounded: false,
             paint: RefCell::default(),
         })
+    }
+
+    /// A pane frame rounded by its own `radius` draws rounded background and
+    /// border, but GPUI clips children only to rectangles: their opaque
+    /// backgrounds show in the corner squares outside the arc. Cut those
+    /// squares to `outside`, the flat colour the layout paints behind the
+    /// pane. None when that colour is unknown (a translucent, gradient or
+    /// image backdrop) or the frame has a shadow, which the cut would cover.
+    pub(super) fn rounded_frame(radius: f32, outside: Option<Hsla>, shadow: Option<&str>) -> Option<Rc<Self>> {
+        let outside = outside.filter(|color| color.a == 1.)?;
+        if radius <= 0. || has_shadow(shadow) {
+            return None;
+        }
+        Some(Rc::new(Self {
+            cut: Cut { radii: [radius; 4], outside },
+            rounded: true,
+            paint: RefCell::default(),
+        }))
     }
 
     pub(super) fn with_conflict(self: &Rc<Self>, el: Div) -> Div {
@@ -157,12 +197,12 @@ impl Cover {
         style: &PaneFrame,
         line: Option<&Line>,
     ) -> Div {
-        if style.radius.unwrap_or(0.) != 0. {
+        if style.radius.unwrap_or(0.) != 0. && !self.rounded {
             return self.with_conflict(el);
         }
         let base = opaque_frame_background(style.background.as_ref());
         let outline = frame_outline(style, base);
-        if outline == Outline::None {
+        if outline == Outline::None || (self.rounded && outline == Outline::Conflict) {
             return el;
         }
         let arc_supported = outline == Outline::Supported;
@@ -207,7 +247,7 @@ impl Cover {
         let radii = self
             .cut
             .radii
-            .map(|r| (f32::from(settings::z(r.min(MAX_RADIUS))) * scale).min(max_radius));
+            .map(|r| (f32::from(settings::z(if self.rounded { r } else { r.min(MAX_RADIUS) })) * scale).min(max_radius));
         let tiles = [(false, false), (true, false), (true, true), (false, true)]
             .into_iter()
             .zip(radii)
@@ -475,8 +515,8 @@ fn mask_bounds(bounds: Bounds<ScaledPixels>, scale: f32) -> Bounds<Pixels> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Corner, Cover, Frame, Scope, arc_color, c, cover_bounds, mask_bounds, snap_bounds,
-        stroke_pixels,
+        Corner, Cover, Frame, Scope, arc_color, backdrop_under, c, cover_bounds, mask_bounds,
+        snap_bounds, stroke_pixels,
     };
     use crate::layout::Node;
     use gpui::{Bounds, Context, IntoElement, Render, Window, div, point, px, size};
@@ -654,6 +694,36 @@ mod tests {
         let scope = Scope::root(false, c("#101010"));
         assert!(Cover::new(&cut, scope.below(&rounded).below(&plain)).is_none());
         assert!(Cover::new(&cut, scope.below(&plain)).is_some());
+    }
+
+    #[test]
+    fn rounded_frames_cut_against_the_colour_behind_them() {
+        let opaque = Some(c("#101010"));
+        assert!(Cover::rounded_frame(0., opaque, None).is_none());
+        assert!(Cover::rounded_frame(10., None, None).is_none());
+        assert!(Cover::rounded_frame(10., Some(c("#10101080")), None).is_none());
+        assert!(Cover::rounded_frame(10., opaque, Some("md")).is_none());
+        let cover = Cover::rounded_frame(10., opaque, Some("none")).unwrap();
+        assert!(cover.rounded);
+        assert_eq!(cover.cut.radii, [10.; 4]);
+        assert_eq!(cover.cut.outside, c("#101010"));
+    }
+
+    #[test]
+    fn backdrop_follows_opaque_solid_backgrounds() {
+        let desk = c("#101010");
+        let parse = |value: Value| serde_json::from_value::<Node>(value).unwrap();
+        let plain = parse(json!({"type": "column", "children": []}));
+        assert_eq!(backdrop_under(Some(desk), &plain, false), Some(desk));
+        let painted = parse(json!({"type": "column", "background": "#202020", "children": []}));
+        assert_eq!(backdrop_under(Some(desk), &painted, false), Some(c("#202020")));
+        let translucent = parse(json!({"type": "column", "background": "#10101080", "children": []}));
+        assert_eq!(backdrop_under(Some(desk), &translucent, false), None);
+        let gradient = parse(json!({"type": "column", "background": {"gradient": ["#101010", "#202020"]}, "children": []}));
+        assert_eq!(backdrop_under(Some(desk), &gradient, false), None);
+        let focused = parse(json!({"type": "column", "background": "#202020", "focus": {"background": "#303030"}, "children": []}));
+        assert_eq!(backdrop_under(Some(desk), &focused, true), Some(c("#303030")));
+        assert_eq!(backdrop_under(Some(desk), &focused, false), Some(c("#202020")));
     }
 
     #[test]

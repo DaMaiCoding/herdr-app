@@ -5449,11 +5449,11 @@ impl AppWindow {
 
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
-    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let own_cover = scope.pane_cover();
-        let cover = own_cover.as_ref().or_else(|| scope.active());
-        let line = frame.border(on);
+    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, backdrop: Option<Hsla>, cx: &mut Context<Self>) -> AnyElement {
         let f = frame.style;
+        let line = frame.border(on);
+        let own_cover = scope.pane_cover().or_else(|| corners::Cover::rounded_frame(f.radius.unwrap_or(0.), backdrop, f.shadow.as_deref()));
+        let cover = own_cover.as_ref().or_else(|| scope.active());
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
@@ -5574,7 +5574,7 @@ impl AppWindow {
     }
 
     /// `frame`: how panes are wrapped here (inside a framed tab), else None.
-    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, backdrop: Option<Hsla>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let own_cover = corners::Cover::new(n, scope);
         let scope = own_cover.as_ref().map_or_else(|| scope.below(n), corners::Scope::Active);
         let mut el = div().relative().overflow_hidden().size_full().flex();
@@ -5582,6 +5582,7 @@ impl AppWindow {
         let id = n.id.clone();
         el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
+        let backdrop = corners::backdrop_under(backdrop, n, focused.contains(&n.id));
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
         {
@@ -5592,10 +5593,10 @@ impl AppWindow {
         }
         let el = match &n.kind {
             Kind::Block { content } => {
-                let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
+                let inner = self.render_block(n, content, focused, scope, backdrop, rendered_dividers, cx);
                 if n.is_pane() {
                     match frame {
-                        Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
+                        Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, backdrop, cx)),
                         None => el.child(match scope.pane_cover() {
                             Some(cover) => cover.wrap(inner),
                             None => inner,
@@ -5623,7 +5624,7 @@ impl AppWindow {
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
                     slot = sized(slot, child, axis, total);
-                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
+                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, backdrop, rendered_dividers, cx)));
                 }
                 el
             }
@@ -5638,7 +5639,7 @@ impl AppWindow {
                     (h.bottom(), div().flex_none().h(settings::z(height)).w_full().flex().child(head))
                 });
                 let body = match n.active_child() {
-                    Some(child) => self.render_node(child, focused, frame, scope, rendered_dividers, cx),
+                    Some(child) => self.render_node(child, focused, frame, scope, backdrop, rendered_dividers, cx),
                     None => div().into_any_element(),
                 };
                 let body = div().flex_1().min_h_0().flex().child(body);
@@ -5657,7 +5658,7 @@ impl AppWindow {
         }
     }
 
-    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, backdrop: Option<Hsla>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
@@ -5706,7 +5707,7 @@ impl AppWindow {
                             (Some(pane), Some(style)) if std::ptr::eq(pane, style) => scope.for_tab(n, &tab.root, style),
                             _ => scope,
                         };
-                        self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
+                        self.render_node(tab.shown(), focused, frame, tab_scope, backdrop, rendered_dividers, cx)
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
@@ -5982,7 +5983,7 @@ impl AppWindow {
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
-                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
+                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, None, rendered_dividers, cx),
                 None => self.render_slot(&o.slot, cx),
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
@@ -6773,7 +6774,8 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
+        let backdrop = (!self.chrome.window_blur && background.a == 1.).then_some(background);
+        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, backdrop, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.

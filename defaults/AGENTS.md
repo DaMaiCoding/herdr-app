@@ -562,6 +562,11 @@ The tab block says how each pane of the shown tab is wrapped:
   a translucent window background and a rounded ancestor also disable the cut.
   A container cover in effect takes precedence throughout its subtree,
   including if an overlapping outline prevents the container's cut at paint time.
+- A pane style with `radius` rounds the frame itself, and the corner squares
+  outside its curve are cut to the opaque solid background behind the pane (a
+  layout container's), so pane mods and the terminal can keep square
+  backgrounds. That cut is off when the frame has a shadow or the colour
+  behind the pane is translucent, a gradient, an image or unknown.
 - `veil`: 0 to 1 (`"veil": 0.4`). Panes other than the tab's selected one
   fade by that much: the terminal's background colour (the theme's
   `background`, ignoring its alpha) is drawn over them at that opacity, so
