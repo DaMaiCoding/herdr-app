@@ -1457,6 +1457,7 @@ All of it is in `herdr.d.ts`. In short:
 - Floating: `placement()` (null unless this copy floats).
 - Act: `run(command, args)`.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
+  (a window also takes `dismiss: true`: a click beside it closes it)
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
@@ -1489,7 +1490,8 @@ All of it is in `herdr.d.ts`. In short:
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
   pressed last is on top. Sized by content unless `width`/`height`; at `at`
-  or centered. `key: "name"` remembers its spot (opening that key again
+  or centered. `dismiss: true` also closes it on a press beside it (outside
+  it and any overlay above). `key: "name"` remembers its spot (opening that key again
   replaces it); `keep: true` with a key reopens it on the next start. A
   layout switch closes windows; kept ones come back with their layout.
   A window can hold a layout, terminals too: a terminal keeps its presses

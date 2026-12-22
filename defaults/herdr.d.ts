@@ -549,6 +549,8 @@ export interface OverlaySpec {
   kind?: "dialog" | "popup" | "window";
   /** A dialog a click beside it doesn't close (Esc and its own buttons still do). */
   modal?: boolean;
+  /** A window a click beside it closes (the Settings window works this way). */
+  dismiss?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
   /** A window's name: it remembers where it was dropped and opens there next time; opening the

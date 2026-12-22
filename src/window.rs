@@ -416,6 +416,8 @@ struct Overlay {
     bare: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
     place: Option<Point<Pixels>>,
+    /// A window a click beside it closes (the Settings window).
+    dismiss: bool,
     key: Option<String>,
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
@@ -4255,7 +4257,7 @@ impl AppWindow {
                     }
                 } else {
                     let width = (f32::from(window.viewport_size().width) / settings::zoom() - 24.0).clamp(1.0, 920.0);
-                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true,
+                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true, "dismiss": true,
                         "width": width, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
@@ -4551,6 +4553,8 @@ impl AppWindow {
             return;
         }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
+        // A window a click beside closes (`dismiss`), unless the spec keeps it open.
+        let dismiss = kind == OverlayKind::Window && spec.get("dismiss").and_then(Value::as_bool).unwrap_or(false);
         // One window per name: opening it again replaces it, in its place.
         let mut place = key.as_deref().and_then(movable::place_of);
         if let Some(k) = &key
@@ -4633,6 +4637,7 @@ impl AppWindow {
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
             place,
+            dismiss,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
         });
@@ -6857,7 +6862,10 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                this.pointer = ev.position;
+                this.dismiss_windows_beside(&ev.position, window, cx);
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -6947,7 +6955,7 @@ mod tests {
         assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
     }
 
-    use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
+    use gpui::{div, point, px, size, Context, IntoElement, MouseButton, Render, TestAppContext, Window};
     use gpui::prelude::*;
 
     #[test]
@@ -10925,5 +10933,53 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+    }
+
+    /// A `dismiss` window closes on a press beside it; a press on it (or with
+    /// `dismiss` unset) keeps it. The Settings window works this way.
+    #[gpui::test]
+    fn dismissing_windows_close_on_a_press_beside(cx: &mut TestAppContext) {
+        use serde_json::json;
+        if !running_alone("dismissing_windows_close_on_a_press_beside") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({"id":"test","type":"row","children":[]}));
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        for (spec, beside_closes) in [
+            (json!({"kind": "window", "mod": "unused", "dismiss": true, "width": 400, "height": 300}), true),
+            (json!({"kind": "window", "mod": "unused", "width": 400, "height": 300}), false),
+        ] {
+            view.update_in(cx, |this, window, cx| {
+                this.open_overlay("probe".into(), spec.clone(), window, cx);
+            });
+            cx.run_until_parked();
+            let at = view.update_in(cx, |this, _, _| this.bounds.borrow().get("overlay:probe").map(|b| b.origin));
+            let at = at.expect("the window was never measured");
+            // A press inside the window keeps it open in both cases.
+            view.update_in(cx, |this, _, _| {
+                assert!(this.overlays.iter().any(|o| o.id == "probe"));
+            });
+            let inside = at + point(px(50.), px(50.));
+            cx.update(|window, cx| {
+                window.dispatch_event(gpui::MouseDownEvent {
+                    position: inside, button: MouseButton::Left, modifiers: Default::default(), click_count: 1, first_mouse: true,
+                }.to_platform_input(), cx);
+            });
+            cx.run_until_parked();
+            view.update_in(cx, |this, _, _| {
+                assert!(this.overlays.iter().any(|o| o.id == "probe"), "a press inside closed the window");
+            });
+            // A press beside it closes it only when the spec asked (`dismiss`).
+            let outside = at + point(px(900.), px(500.));
+            cx.update(|window, cx| {
+                window.dispatch_event(gpui::MouseDownEvent {
+                    position: outside, button: MouseButton::Left, modifiers: Default::default(), click_count: 1, first_mouse: true,
+                }.to_platform_input(), cx);
+            });
+            cx.run_until_parked();
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(this.overlays.iter().any(|o| o.id == "probe"), !beside_closes, "the press beside did the wrong thing");
+            });
+        }
     }
 }
