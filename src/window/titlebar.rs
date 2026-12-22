@@ -278,11 +278,16 @@ mod win {
                     .group_hover(id, move |s| s.text_color(hover_text)))
         };
         let red: Hsla = rgb(0xc42b1c).into();
+        // Painted like the status bar (mods/workspace-status): chrome on the
+        // theme's chrome with a border line toward the content, in light and dark.
         div()
             .flex_none()
             .h(settings::z(WIN_STRIP))
             .w_full()
             .flex()
+            .bg(c("chrome"))
+            .border_b(settings::z(1.0))
+            .border_color(c("border"))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .child(button("win-min", include_bytes!("../../defaults/mods/tabs/win-min.svg"), WindowControlArea::Min, c("raised"), c("foreground")))
             .child(button("win-max", if maximized { include_bytes!("../../defaults/mods/tabs/win-restore.svg") } else { include_bytes!("../../defaults/mods/tabs/win-max.svg") }, WindowControlArea::Max, c("raised"), c("foreground")))
