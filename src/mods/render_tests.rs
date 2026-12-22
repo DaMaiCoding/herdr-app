@@ -167,6 +167,7 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
         ("updates".into(), update),
         ("telemetry".into(), json!({"enabled":true,"setting":true,"sends":true,"off_because":null,"endpoint":"https://invalid.example", "draft":{},"queued":[],"last_sent":null})),
         ("window".into(), json!({"platform":"linux","titlebar":"none","buttons":true,"maximized":false,"fullscreen":false,"active":true,"visible":true})),
+        ("cursor".into(), json!({"ok":false,"x":0,"y":0,"left":false})),
         ("placement".into(), Value::Null),
         ("windows".into(), json!([])),
         ("home".into(), json!("/fixture")), ("appHome".into(), json!("/fixture/app")),
