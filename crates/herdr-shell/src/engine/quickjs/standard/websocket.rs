@@ -251,15 +251,7 @@ fn outgoing_message<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Message> {
         return Ok(Message::Text(text.into()));
     }
 
-    let bytes = TypedArray::<u8>::from_js(ctx, value).map_err(|_| {
-        Exception::throw_type(ctx, "WebSocket.write(data) expects a string or Uint8Array")
-    })?;
-    let bytes = bytes
-        .as_bytes()
-        .ok_or_else(|| {
-            Exception::throw_type(ctx, "WebSocket.write(data) received a detached Uint8Array")
-        })?
-        .to_vec();
+    let bytes = super::super::bytes::copy_uint8_array(ctx, value, "WebSocket.write(data)")?;
     if bytes.len() > MESSAGE_LIMIT {
         return Err(Exception::throw_range(
             ctx,
