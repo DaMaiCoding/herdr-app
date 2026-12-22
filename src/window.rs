@@ -6806,8 +6806,18 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
+        let this = cx.entity().downgrade();
         div()
             .id("herdr")
+            // A press beside a `dismiss` window closes it, wherever it lands
+            // (even over an element that occludes the mouse, such as the title
+            // bar or a dialog), before the press bubbles to what is under it.
+            .on_paint(move |_, window, _| {
+                let this = this.clone();
+                window.observe_mouse_event(move |ev: &MouseDownEvent, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.dismiss_windows_beside(&ev.position, window, cx));
+                });
+            })
             .track_focus(&self.focus)
             // `layout:<name>` key sections apply while that layout shows.
             .key_context(key_context("Herdr", "layout", &self.layout_name))
@@ -6862,9 +6872,8 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
                 this.pointer = ev.position;
-                this.dismiss_windows_beside(&ev.position, window, cx);
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
@@ -6955,7 +6964,7 @@ mod tests {
         assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
     }
 
-    use gpui::{div, point, px, size, Context, InputEvent, IntoElement, MouseButton, Render, TestAppContext, Window};
+    use gpui::{div, point, px, size, Context, IntoElement, MouseButton, Render, TestAppContext, Window};
     use gpui::prelude::*;
 
     #[test]
@@ -10937,6 +10946,11 @@ export default class Probe extends View { render() { return div().child("probe")
 
     /// A `dismiss` window closes on a press beside it; a press on it (or with
     /// `dismiss` unset) keeps it. The Settings window works this way.
+    #[test]
+    fn dismiss_windows_close_on_a_press_beside() {
+        in_own_process("dismissing_windows_close_on_a_press_beside");
+    }
+
     #[gpui::test]
     fn dismissing_windows_close_on_a_press_beside(cx: &mut TestAppContext) {
         use serde_json::json;
@@ -10953,30 +10967,23 @@ export default class Probe extends View { render() { return div().child("probe")
                 this.open_overlay("probe".into(), spec.clone(), window, cx);
             });
             cx.run_until_parked();
-            let at = view.update_in(cx, |this, _, _| this.bounds.borrow().get("overlay:probe").map(|b| b.origin));
-            let at = at.expect("the window was never measured");
+            // The first frame measures the window; the next centers it and
+            // registers the window's mouse observer.
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+            let bounds = view.update_in(cx, |this, _, _| this.bounds.borrow().get("overlay:probe").copied()).expect("the window was never measured");
             // A press inside the window keeps it open in both cases.
-            view.update_in(cx, |this, _, _| {
-                assert!(this.overlays.iter().any(|o| o.id == "probe"));
-            });
-            let inside = at + point(px(50.), px(50.));
-            cx.update(|window, cx| {
-                window.dispatch_event(gpui::MouseDownEvent {
-                    position: inside, button: MouseButton::Left, modifiers: Default::default(), click_count: 1, first_mouse: true,
-                }.to_platform_input(), cx);
-            });
-            cx.run_until_parked();
+            cx.simulate_mouse_down(bounds.origin + point(px(50.), px(50.)), MouseButton::Left, gpui::Modifiers::default());
             view.update_in(cx, |this, _, _| {
                 assert!(this.overlays.iter().any(|o| o.id == "probe"), "a press inside closed the window");
             });
             // A press beside it closes it only when the spec asked (`dismiss`).
-            let outside = at + point(px(900.), px(500.));
-            cx.update(|window, cx| {
-                window.dispatch_event(gpui::MouseDownEvent {
-                    position: outside, button: MouseButton::Left, modifiers: Default::default(), click_count: 1, first_mouse: true,
-                }.to_platform_input(), cx);
-            });
-            cx.run_until_parked();
+            cx.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, gpui::Modifiers::default());
             view.update_in(cx, |this, _, _| {
                 assert_eq!(this.overlays.iter().any(|o| o.id == "probe"), !beside_closes, "the press beside did the wrong thing");
             });

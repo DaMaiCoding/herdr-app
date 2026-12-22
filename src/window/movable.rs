@@ -138,7 +138,8 @@ impl AppWindow {
 
     /// A press beside a `dismiss` window (the Settings one) closes it. A press
     /// on the window itself, or on an overlay above it (a menu over Settings),
-    /// keeps it. Runs in the capture phase, before the press reaches anything.
+    /// keeps it. Runs as a window mouse observer: before the press bubbles to
+    /// whatever is under it, and even where an element blocks the mouse.
     pub(super) fn dismiss_windows_beside(&mut self, at: &Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.overlays.iter().any(|o| o.dismiss) {
             return;
