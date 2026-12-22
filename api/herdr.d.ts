@@ -48,9 +48,10 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
-/** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
- *  file (absolute, or relative to ~/.config/herdr-app). */
-export function playSound(sound: string): null;
+/** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or a file
+ *  (absolute, or relative to ~/.config/herdr-app). MP3 files play through the system; on Windows
+ *  WAV files (16-bit PCM) play directly and honor `options.volume`. */
+export function playSound(sound: string, options?: { volume?: number }): null;
 
 /**
  * Runs a command, the same ones keys.json binds (`herdr-app commands` lists them all with their
@@ -412,10 +413,13 @@ export function windows(): ModWindowInfo[];
 /** Closes a mod window opened with openWindow, running its mod copy's close(). */
 export function closeWindow(id: string): null;
 
-/** Moves or resizes a mod window; fields left out keep their value. In "notch" placement x
- *  stays centered (a passed x is ignored): set width/height to grow or shrink a notch bar and
- *  it stays centered at the top. Returns null immediately; read windows() for where it landed. */
-export function setWindowFrame(id: string, frame: { x?: number; y?: number; width?: number; height?: number }): null;
+/** Moves, resizes or re-places a mod window; fields left out keep their value. In "notch"
+ *  placement x stays centered (a passed x is ignored): set width/height to grow or shrink a
+ *  notch bar and it stays centered at the top. Passing `placement: "free"` lifts it off the top
+ *  anchor (with x/y, or keeping its current x) so a dragged notch can follow the pointer;
+ *  `placement: "notch"` docks it back to the top-center. Returns null immediately; read
+ *  windows() for where it landed. */
+export function setWindowFrame(id: string, frame: { x?: number; y?: number; width?: number; height?: number; placement?: "notch" | "free" }): null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
  *  call wins, whichever mod made it; null restores "Herdr". It doesn't outlive the app, so set it
@@ -545,6 +549,8 @@ export interface OverlaySpec {
   kind?: "dialog" | "popup" | "window";
   /** A dialog a click beside it doesn't close (Esc and its own buttons still do). */
   modal?: boolean;
+  /** A window a click beside it closes (the Settings window works this way). */
+  dismiss?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
   /** A window's name: it remembers where it was dropped and opens there next time; opening the
@@ -612,10 +618,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**
