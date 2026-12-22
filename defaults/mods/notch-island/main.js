@@ -416,7 +416,7 @@ function wrapNoticeText(text, size, bold, maxW) {
 // The island outline: a rectangle with flared shoulders at the top and a
 // rounded bottom. At t = 1 it is the docked notch; t = 0 is a rounded rect of
 // `roundRadius`.
-function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t) {
+function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t, nTop = 12, nArc = 14) {
   t = clamp(t, 0, 1);
   const baseR = clamp(roundRadius, 0, Math.min(h * 0.5, w * 0.5));
   const botR = baseR + (notchRadius - baseR) * t;
@@ -425,7 +425,7 @@ function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t) {
   const fh = Math.min(flareH * t, h * 0.5);
   const rows = [];
   const topZone = clamp(Math.max(fh, topR, 0.5), 0.5, h);
-  const n = 20;
+  const n = nTop;
   for (let i = 0; i <= n; i++) {
     const d = (topZone * i) / n;
     let inset = 0;
@@ -437,7 +437,7 @@ function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t) {
     rows.push([y + d, x + inset - wing, x + w - inset + wing]);
   }
   if (y + h - botR > rows[rows.length - 1][0]) rows.push([y + h - botR, x, x + w]);
-  const nc = 20;
+  const nc = nArc;
   for (let i = 1; i <= nc; i++) {
     const a = (i / nc) * (PI / 2);
     rows.push([y + h - botR + botR * Math.sin(a), x + botR - botR * Math.cos(a), x + w - botR + botR * Math.cos(a)]);
@@ -2047,6 +2047,8 @@ export default class NotchIsland extends View {
         sp.radius + dd,
         sp.roundR + dd,
         sp.t,
+        8,
+        8,
       );
       let path = null;
       try {
@@ -2055,7 +2057,12 @@ export default class NotchIsland extends View {
       if (path) shadows.push({ path, a: layer.a });
     }
     const out = { fill, rim, shadows };
-    if (this.shapeCache.size > 200) this.shapeCache.clear();
+    // Every animated frame has a fresh geometry, so old entries are dead
+    // weight: their path command lists are large JS object graphs and keeping
+    // hundreds of them made QuickJS collections long enough to blow the
+    // render time budget (which shows the "could not be re-rendered" strip).
+    // A handful still covers idle re-renders (same size every tick).
+    if (this.shapeCache.size > 16) this.shapeCache.clear();
     this.shapeCache.set(key, out);
     return out;
   }
@@ -2141,7 +2148,11 @@ export default class NotchIsland extends View {
     return box;
   }
 
-  header(w, expandedLook) {
+  // Header icons: layoutW is the width the row is laid out for (the collapsed
+  // or expanded width), while the row is centered on the body (the current
+  // body width is this.bodyW). During expand/collapse the two layouts stay put
+  // and cross-fade, instead of reflowing the icon count every frame.
+  header(layoutW, expandedLook, alpha = 1) {
     const d = this.dims;
     const s = d.s;
     const list = this.sorted;
@@ -2150,7 +2161,7 @@ export default class NotchIsland extends View {
     const iconGap = 7 * s;
     const groupGap = 10 * s;
     const rightPad = (expandedLook ? 34 : 23) * s;
-    const avail = Math.max(0, w - rightPad);
+    const avail = Math.max(0, layoutW - rightPad);
     const dotW = (a) => (a.status === "working" ? iconGap + ringW : 0);
     const p = this.pal;
     const maxIcons = Math.max(0, this.cfg.max_icons);
@@ -2166,7 +2177,7 @@ export default class NotchIsland extends View {
         shown--;
       }
     }
-    const centerW = expandedLook ? Math.max(0, w - 34 * s) : w;
+    const centerW = expandedLook ? Math.max(0, layoutW - 34 * s) : layoutW;
     const row = h_flex().gap(groupGap).items_center();
     if (showIcons) {
       for (const a of list.slice(0, shown)) {
@@ -2178,12 +2189,16 @@ export default class NotchIsland extends View {
         row.child(div().text_size(Math.max(10 * s, 7.5)).text_color(p.dim).child(plusText));
       }
     }
-    return h_flex()
+    // Centered on the body: both the collapsed and expanded layouts use this
+    // same anchor, so their icons stay where they are while the shape grows.
+    return div()
       .absolute()
       .top(0)
-      .left(0)
-      .h(Math.min(d.barH, this.bodyH))
+      .left((this.bodyW - layoutW) / 2)
       .w(centerW)
+      .h(Math.min(d.barH, this.bodyH))
+      .opacity(alpha)
+      .flex()
       .items_center()
       .justify_center()
       .child(row);
@@ -2201,69 +2216,68 @@ export default class NotchIsland extends View {
     const list = this.sorted;
     const wrap = v_flex().absolute().left(x).top(top).w(rw).opacity(reveal).gap(rowGap);
     if (list.length === 0) {
-      return wrap
-        .pt(8 * s)
-        .pl(6 * s)
-        .child(div().text_size(Math.max(11.5 * s, 9)).text_color(p.dim).child("没有运行中的会话"));
-    }
-    const max = Math.max(1, this.cfg.max_agents);
-    list.slice(0, max).forEach((a) => {
-      const st = STATUS[a.status] ?? STATUS.idle;
-      const name = programName(a);
-      const sub = a.space_name || a.pane_name || a.title || "";
-      const label = sub ? `${name} · ${sub}` : name;
-      const row = h_flex()
-        .id(`notch-row-${a.address}`)
-        .w(rw)
-        .h(rowH)
-        .flex_none()
-        .rounded(8 * s)
-        .items_center()
-        .pl(7 * s)
-        .pr(7 * s)
-        .cursor_pointer()
-        .hover((style) => style.bg(p.rowHover))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => this.clickRow(a, cx))
-        .child(this.iconEl(a, 17 * s))
-        .child(
-          div()
-            .ml(8 * s)
-            .flex_1()
-            .min_w(0)
-            .truncate()
-            .text_size(Math.max(11.5 * s, 9))
-            .text_color(p.fg)
-            .child(label),
-        )
-        .child(div().ml(8 * s).flex_none().text_size(Math.max(10 * s, 8)).text_color(st.color).child(st.label));
-      wrap.child(row);
-    });
-    if (list.length > max) {
       wrap.child(
-        div()
-          .mt(1 * s)
-          .ml(7 * s)
-          .text_size(Math.max(10 * s, 8))
-          .text_color(p.dim)
-          .child(`还有 ${list.length - max} 个会话`),
+        div().flex_none().pt(8 * s).pl(6 * s).child(div().text_size(Math.max(11.5 * s, 9)).text_color(p.dim).child("没有运行中的会话")),
       );
+    } else {
+      const max = Math.max(1, this.cfg.max_agents);
+      list.slice(0, max).forEach((a) => {
+        const st = STATUS[a.status] ?? STATUS.idle;
+        const name = programName(a);
+        const sub = a.space_name || a.pane_name || a.title || "";
+        const label = sub ? `${name} · ${sub}` : name;
+        const row = h_flex()
+          .id(`notch-row-${a.address}`)
+          .w(rw)
+          .h(rowH)
+          .flex_none()
+          .rounded(8 * s)
+          .items_center()
+          .pl(7 * s)
+          .pr(7 * s)
+          .cursor_pointer()
+          .hover((style) => style.bg(p.rowHover))
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => this.clickRow(a, cx))
+          .child(this.iconEl(a, 17 * s))
+          .child(
+            div()
+              .ml(8 * s)
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(Math.max(11.5 * s, 9))
+              .text_color(p.fg)
+              .child(label),
+          )
+          .child(div().ml(8 * s).flex_none().text_size(Math.max(10 * s, 8)).text_color(st.color).child(st.label));
+        wrap.child(row);
+      });
+      if (list.length > max) {
+        wrap.child(
+          div()
+            .h(18 * s)
+            .ml(7 * s)
+            .flex()
+            .items_center()
+            .text_size(Math.max(10 * s, 8))
+            .text_color(p.dim)
+            .child(`还有 ${list.length - max} 个会话`),
+        );
+      }
     }
+    // The footer follows the rows in the layout, so while the shape grows or
+    // shrinks it is clipped with them instead of sliding over the last row.
+    wrap.child(
+      div()
+        .h(17 * s)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(div().text_size(Math.max(10.5 * s, 8.5)).text_color(p.dim).child("点击打开 Herdr")),
+    );
     return wrap;
-  }
-
-  footerEl(w, h, reveal) {
-    const s = this.dims.s;
-    const p = this.pal;
-    return div()
-      .absolute()
-      .left(0)
-      .bottom(9 * s)
-      .w(w)
-      .flex()
-      .justify_center()
-      .opacity(reveal)
-      .child(div().text_size(Math.max(10.5 * s, 8.5)).text_color(p.dim).child("点击打开 Herdr"));
   }
 
   buttons(w, alpha) {
@@ -2522,14 +2536,20 @@ export default class NotchIsland extends View {
         else if (!this.dragging) this.openHerdr(cx, "");
       });
 
-    if (!notice) body.child(this.header(w, expandedLook));
+    if (!notice) {
+      // Cross-fade the compact notch header with the expanded one using fixed
+      // layouts, so icons never pop in/out or shift while the shape animates.
+      const compactAlpha = 1 - smoothstep(0.06, 0.3, pc);
+      const expandedAlpha = smoothstep(0.34, 0.62, pc);
+      if (compactAlpha > 0.01) body.child(this.header(d.cw, false, compactAlpha));
+      if (expandedAlpha > 0.01) body.child(this.header(d.ew, true, expandedAlpha));
+    }
     if (!notice && expandedLook && reveal > 0.02) {
       body.child(this.listEl(w, reveal));
-      body.child(this.footerEl(w, h, reveal));
     }
     if (expandedLook) {
-      const buttonAlpha = this.expanded ? 1 : smoothstep(0.35, 0.8, pc);
-      for (const b of this.buttons(w, buttonAlpha)) body.child(b);
+      const buttonAlpha = smoothstep(0.5, 0.85, pc);
+      if (buttonAlpha > 0.01) for (const b of this.buttons(w, buttonAlpha)) body.child(b);
     }
     if (notice) {
       if (isDetail) {
