@@ -6808,7 +6808,6 @@ impl Render for AppWindow {
         let pane_drag = self.pane_drag_layer(cx);
         let this = cx.entity().downgrade();
         div()
-            .id("herdr")
             // A press beside a `dismiss` window closes it, wherever it lands
             // (even over an element that occludes the mouse, such as the title
             // bar or a dialog), before the press bubbles to what is under it.
@@ -6818,6 +6817,7 @@ impl Render for AppWindow {
                     let _ = this.update(cx, |this, cx| this.dismiss_windows_beside(&ev.position, window, cx));
                 });
             })
+            .id("herdr")
             .track_focus(&self.focus)
             // `layout:<name>` key sections apply while that layout shows.
             .key_context(key_context("Herdr", "layout", &self.layout_name))
