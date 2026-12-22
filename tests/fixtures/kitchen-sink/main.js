@@ -124,6 +124,7 @@ import {
   withdrawSystemNotification,
   nextSystemNotificationClick,
   placement,
+  cursor,
   theme as herdrTheme,
   themes,
   fonts,
@@ -458,6 +459,7 @@ export default class KitchenSink extends View {
     systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
     withdrawSystemNotification("ks");
     void placement();
+    void cursor();
     void herdrTheme();
     void themes();
     void fonts();
