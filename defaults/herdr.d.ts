@@ -346,6 +346,11 @@ export function window(): {
   visible: boolean;
 } | null;
 
+/** The pointer on screen: { ok, x, y, left } in physical pixels; left is true
+ *  while the left mouse button is held. Null off Windows. A press outside a
+ *  mod window never reaches it, so panels that close on one poll this. */
+export function cursor(): { ok: boolean; x: number; y: number; left: boolean } | null;
+
 /** A mod-owned OS window outside the Herdr window: frameless, not in the taskbar or Alt-Tab,
  *  always on top (by default) and shown without taking the keyboard. The mod draws it with
  *  its own view, like an overlay; that copy gets `props().window` (the window's id) and

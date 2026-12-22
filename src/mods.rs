@@ -1112,6 +1112,29 @@ pub fn from_host(v: &HostValue) -> Value {
     }
 }
 
+/// The pointer on screen: `{ ok, x, y, left }` in physical pixels, `left`
+/// while the left mouse button is held. Windows only; elsewhere null.
+/// A notch-style mod window never sees clicks outside itself (they go to the
+/// desktop or another window), so a panel that closes on an outside press
+/// polls this, like the old companion's GetCursorPos/GetAsyncKeyState timer.
+fn cursor_state() -> Value {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut p = POINT { x: 0, y: 0 };
+        let ok = unsafe { GetCursorPos(&mut p) } != 0;
+        // VK_LBUTTON = 1; the high bit is the button's state right now.
+        let left = unsafe { (GetAsyncKeyState(1) as u16 & 0x8000) != 0 };
+        json!({ "ok": ok, "x": p.x, "y": p.y, "left": left })
+    }
+    #[cfg(not(windows))]
+    {
+        Value::Null
+    }
+}
+
 pub const DECLARATIONS: &str = include_str!("../defaults/herdr.d.ts");
 
 fn strings(v: Option<&HostValue>) -> Vec<String> {
@@ -1638,6 +1661,7 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(to_host(&Value::Array(list)))
         })
         .function("window", reader(reads.clone(), "window", |s| &s.window))
+        .function("cursor", |_| Ok(to_host(&cursor_state())))
         .function("windows", reader(reads.clone(), "windows", |s| &s.windows))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
         .function("settings", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::get()).unwrap_or(Value::Null))))

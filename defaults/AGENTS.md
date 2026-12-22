@@ -1530,6 +1530,10 @@ All of it is in `herdr.d.ts`. In short:
   `cx.spawn(async (cx) => { for (;;) { await watchFolder(dir); this.reload(); cx.notify(); } })`.
   Files and Changes coalesce watch events and poll while the window is focused.
   Polling starts at 10 seconds, and both kinds of refresh wait longer after slow Git scans.
+- Pointer: `cursor()` returns `{ ok, x, y, left }` — the pointer and whether
+  the left mouse button is held, in physical pixels (Windows; null elsewhere).
+  A press outside a mod window never reaches it, so a panel that closes on a
+  press beside it polls this (the notch settings panel does).
 - Window title: `setWindowTitle(title)` sets the OS window's title, which window switchers,
   taskbars and time trackers read. The last call wins; `null` restores `Herdr`. Call it when the
   title changes, not on every render.

@@ -25,14 +25,15 @@
 
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { readFile, writeFile, mkdir } from "fs/promises";
-import { agents, props, windows, openWindow, setWindowFrame, exec, theme, appHome, playSound, writeTextFile } from "herdr";
+import { readFile, writeFile, mkdir, readdir, unlink } from "fs/promises";
+import * as herdrHost from "herdr";
+import { agents, props, windows, openWindow, setWindowFrame, exec, theme, appHome, playSound, writeTextFile, window as appWindow } from "herdr";
 
 // ---- defaults (the companion's config.json, at its scale 100) ---------------
 const MOD = "notch-island";
 const DEFAULT_CONFIG = {
   shape: "notch",
-  always_show: true,
+  always_show: false,
   scale: 100,
   collapsed: { width: 163, height: 30 },
   expanded: { width: 419, height: 140 },
@@ -45,7 +46,7 @@ const DEFAULT_CONFIG = {
   show_icons: true,
   max_icons: 3,
   max_agents: 8,
-  theme: "glass-dark",
+  theme: "dark",
   background: null,
   foreground: null,
   opacity: 1.0,
@@ -260,7 +261,9 @@ function normalizeConfig(raw) {
     pill_gap: clamp(num(src.pill_gap, d.pill_gap), 0, 40),
     show_icons: bool(src.show_icons, d.show_icons),
     max_icons: Math.round(clamp(num(src.max_icons, d.max_icons), 0, 10)),
-    max_agents: Math.round(clamp(num(src.max_agents, d.max_agents), 1, 20)),
+    // Like the companion: the list always holds up to 8 rows; smaller values
+    // in older config files are ignored.
+    max_agents: 8,
     theme: themeName,
     background: colour("background"),
     foreground: colour("foreground"),
@@ -318,24 +321,30 @@ const THEME_BASE = {
 
 function derivePalette(cfg) {
   const base = THEME_BASE[cfg.theme] ?? THEME_BASE.dark;
+  // The companion stored colours as #AARRGGBB; gpui-kit paints CSS
+  // #RRGGBBAA, so every value goes through parseHex/hexCss. (Passing
+  // "#26FFFFFF" straight through painted a cyan rim instead of white 15%.)
+  const argb = (value) => {
+    const c = parseHex(value);
+    return c ? hexCss(c) : "#000000FF";
+  };
   let bg = parseHex(base.bg) ?? { r: 0, g: 0, b: 0, a: 255 };
-  let fg = base.fg;
   if (cfg.background) {
     const c = parseHex(cfg.background);
     if (c) bg = c;
   }
-  if (cfg.foreground) fg = cfg.foreground;
+  const fg = cfg.foreground ? argb(cfg.foreground) : argb(base.fg);
   const lightish = cfg.theme === "light" || cfg.theme === "cream";
   const top = blend(bg, { r: 255, g: 255, b: 255, a: 255 }, lightish ? 0.45 : 0.06);
   return {
     bg: hexCss(bg),
     top: hexCss(top),
     fg,
-    dim: base.dim,
-    sub: base.sub,
-    rim: base.rim,
-    chip: base.chip,
-    chipFg: base.chipFg,
+    dim: argb(base.dim),
+    sub: argb(base.sub),
+    rim: argb(base.rim),
+    chip: argb(base.chip),
+    chipFg: argb(base.chipFg),
     rowHover: base.hover,
     buttonHover: base.button,
     pin: "#E5C07B",
@@ -454,6 +463,19 @@ export default class NotchIsland extends View {
     this.hovered = false;
     this.hoverEpoch = 0;
     this.pinned = true;
+    // Hidden while Herdr's own window is visible and always_show is off: the
+    // window is parked off-screen, like the companion's show_notch(false).
+    this.hidden = false;
+    this.parked = false;
+    // Until the config file has been read, treat the notch as hidden so a
+    // saved always_show=true does not blink off for a frame at startup.
+    this.configReady = false;
+    this.fresh = true;
+    this.outsideArmed = false;
+    this.outsideDown = false;
+    this.notifySeen = new Set();
+    this.notifyPolling = false;
+    this.nextNotifyPoll = 0;
     this.hoverBtn = null;
     this.bodyW = 163;
     this.bodyH = 30;
@@ -519,6 +541,7 @@ export default class NotchIsland extends View {
     this.loadConfig(cx);
     this.watchConfig(cx);
     this.syncFrame();
+    this.startNotifyFeed(cx);
     this.loop(cx);
   }
 
@@ -578,6 +601,8 @@ export default class NotchIsland extends View {
       }
     } catch (e) {
       console.warn?.("notch-island: cannot read config:", e?.message ?? e);
+    } finally {
+      this.configReady = true;
     }
   }
 
@@ -689,8 +714,78 @@ export default class NotchIsland extends View {
   }
 
   // ---- window frame --------------------------------------------------------
+  /// The companion showed the notch only while Herdr was hidden (minimized,
+  /// closed or closed to the tray), unless always_show is on. A notice or the
+  /// settings panel pulls it out temporarily and it goes back afterwards.
+  herdrHidden() {
+    if (!this.configReady) return true;
+    if (this.cfg.always_show) return true;
+    if (typeof appWindow !== "function") return true;
+    try {
+      const w = appWindow();
+      return w ? !w.visible : true;
+    } catch {
+      return true;
+    }
+  }
+
+  /// The companion's show_notch(): presents or parks the window and resets
+  /// the transient state. `freePos` survives hiding so the island returns to
+  /// where it was dragged.
+  setShown(show) {
+    if (!this.winId) return;
+    if (show === !this.hidden) return;
+    this.hoverEpoch++;
+    this.hovered = false;
+    this.press = null;
+    this.dragging = false;
+    this.expanded = false;
+    this.notice = null;
+    this.noticeDetail = false;
+    this.noticeLayout = null;
+    this.queue = [];
+    this.sliderDrag = null;
+    this.settingsDrag = null;
+    this.snapAnim = null;
+    this.animating = false;
+    this.velW = 0;
+    this.velH = 0;
+    this.shadowAlpha = 1;
+    this.bodyW = this.dims.cw;
+    this.bodyH = this.dims.ch;
+    this.targetW = this.dims.cw;
+    this.targetH = this.dims.ch;
+    if (show) {
+      this.hidden = false;
+      // Re-seed the status map: transitions while hidden raise no notice.
+      this.fresh = true;
+      if (this.pinned) {
+        this.freePos = null;
+        this.morphT = 1;
+      } else {
+        this.morphT = this.freePos ? 0 : 1;
+      }
+      this.syncFrame();
+    } else {
+      this.hidden = true;
+      this.syncFrame();
+    }
+  }
+
   syncFrame() {
     if (!this.winId) return;
+    if (this.hidden) {
+      if (!this.parked) {
+        this.parked = true;
+        // Way off the virtual desktop: a hidden window keeps its placement
+        // and size bookkeeping while nothing is on screen.
+        this.frameX = -20000;
+        this.frameY = 0;
+        setWindowFrame(this.winId, { placement: "free", x: -20000, y: 0 });
+      }
+      return;
+    }
+    this.parked = false;
     if (this.settingsOpen) {
       this.frameX = this.settingsX;
       this.frameY = this.settingsY;
@@ -867,7 +962,7 @@ export default class NotchIsland extends View {
 
   // ---- hover ---------------------------------------------------------------
   scheduleHoverExpand(cx, extraDelay, epoch) {
-    if (this.settingsOpen || this.notice || this.expanded || this.dragging || this.press || this.snapAnim) return;
+    if (this.hidden || this.settingsOpen || this.notice || this.expanded || this.dragging || this.press || this.snapAnim) return;
     const delay = this.cfg.hover_delay_ms + extraDelay;
     const id = this.winId;
     cx.spawn(async (c) => {
@@ -875,12 +970,14 @@ export default class NotchIsland extends View {
       if (
         epoch !== this.hoverEpoch ||
         !this.hovered ||
+        this.hidden ||
         this.expanded ||
         this.notice ||
         this.dragging ||
         this.press ||
         this.snapAnim ||
         this.settingsOpen ||
+        !this.herdrHidden() ||
         id !== this.winId
       )
         return;
@@ -1098,7 +1195,7 @@ export default class NotchIsland extends View {
     this.applyTarget(340, 0.88);
     // The pointer may still rest on the island (GPUI sends no new hover event
     // when it never left), so pick the hover expand back up after a notice.
-    if (cx && this.hovered && !this.expanded) {
+    if (cx && this.hovered && !this.expanded && this.herdrHidden()) {
       const epoch = ++this.hoverEpoch;
       this.scheduleHoverExpand(cx, 0, epoch);
     }
@@ -1209,8 +1306,11 @@ export default class NotchIsland extends View {
 
   openSettings(cx) {
     if (this.settingsOpen) return;
+    if (this.hidden) this.setShown(true);
     this.settingsOpen = true;
     this.settingsTab = 0;
+    this.outsideArmed = false;
+    this.outsideDown = false;
     this.settingsDrag = null;
     this.sliderDrag = null;
     this.expanded = false;
@@ -1243,6 +1343,8 @@ export default class NotchIsland extends View {
     this.settingsOpen = false;
     this.settingsDrag = null;
     this.sliderDrag = null;
+    this.outsideArmed = false;
+    this.outsideDown = false;
     this.expanded = false;
     this.bodyW = this.dims.cw;
     this.bodyH = this.dims.ch;
@@ -1255,6 +1357,14 @@ export default class NotchIsland extends View {
     if (this.pinned) {
       this.freePos = null;
       this.morphT = 1;
+    }
+    // Like the companion: closing the panel hides the notch again when Herdr
+    // itself is on screen; otherwise it drops back to the island (any queued
+    // notice follows from the loop).
+    if (!this.herdrHidden()) {
+      this.setShown(false);
+      cx.notify();
+      return;
     }
     this.syncFrame();
     cx.notify();
@@ -1403,28 +1513,30 @@ export default class NotchIsland extends View {
   }
 
   // ---- live data -----------------------------------------------------------
-  pollAgents() {
+  pollAgents(notify) {
     const list = agents() ?? [];
-    if (!this.statusMap) {
-      // First look seeds the map: agents already waiting at start do not
-      // raise a notice.
-      this.statusMap = new Map(list.filter((a) => a.address).map((a) => [a.address, a.status]));
-      return false;
-    }
-    const next = new Map();
+    const next = new Map(list.filter((a) => a.address).map((a) => [a.address, a.status]));
     let dirty = false;
-    for (const a of list) {
-      if (!a.address) continue;
-      next.set(a.address, a.status);
-      const prev = this.statusMap.get(a.address);
-      if (prev === undefined) {
-        if (a.status === "blocked") {
-          this.enqueueNotice(a, a.status);
-          dirty = true;
+    // Like the companion's process_status(): state changes raise notices only
+    // while the notch is the one on screen (Herdr hidden, or always_show).
+    // Otherwise just keep the map current and let Herdr's toasts do the work.
+    if (notify && !this.hidden) {
+      if (this.fresh) {
+        this.fresh = false;
+      } else {
+        for (const a of list) {
+          if (!a.address) continue;
+          const prev = this.statusMap ? this.statusMap.get(a.address) : undefined;
+          if (prev === undefined) {
+            if (a.status === "blocked") {
+              this.enqueueNotice(a, a.status);
+              dirty = true;
+            }
+          } else if (prev !== a.status && (a.status === "blocked" || a.status === "done")) {
+            this.enqueueNotice(a, a.status);
+            dirty = true;
+          }
         }
-      } else if (prev !== a.status && (a.status === "blocked" || a.status === "done")) {
-        this.enqueueNotice(a, a.status);
-        dirty = true;
       }
     }
     this.statusMap = next;
@@ -1432,7 +1544,133 @@ export default class NotchIsland extends View {
   }
 
   spinning() {
-    return !this.notice && (agents() ?? []).some((a) => a.status === "working");
+    return !this.hidden && !this.notice && (agents() ?? []).some((a) => a.status === "working");
+  }
+
+  // The companion's notify/ queue, fed by the herdr-notch-toast forwarding
+  // mod: Herdr's in-app toasts land there as req-<ms>-<rand>.json and the
+  // notch shows them as its own notices. While Herdr is hidden, agent toasts
+  // are skipped because the status poll above already raises those. Polled
+  // like the companion did (every 700 ms shown, 1200 ms hidden).
+  notifyDir() {
+    return `${appHome()}/data/herdr-notch/notify`;
+  }
+
+  startNotifyFeed(cx) {
+    cx.spawn(async () => {
+      try {
+        await mkdir(this.notifyDir(), { recursive: true });
+      } catch {}
+    });
+  }
+
+  async pollNotifyFiles() {
+    if (this.notifyPolling) return;
+    this.notifyPolling = true;
+    try {
+      let names = null;
+      try {
+        names = await readdir(this.notifyDir());
+      } catch {
+        return;
+      }
+      if (!Array.isArray(names)) return;
+      const reqs = names.filter((n) => /^req-.*\.json$/i.test(n)).sort();
+      for (const name of reqs) {
+        if (this.notifySeen.has(name)) continue;
+        this.notifySeen.add(name);
+        const path = `${this.notifyDir()}/${name}`;
+        let raw = null;
+        try {
+          raw = await readFile(path, "utf8");
+        } catch {}
+        // Drop it once read, like the companion (the name stays remembered
+        // even if the delete fails).
+        try {
+          await unlink(path);
+        } catch {}
+        const n = this.parseNotifyRequest(name, raw);
+        if (!n) continue;
+        // While Herdr is hidden the agent's own completion/blocked change is
+        // raised by the status poll above; skip its toast to avoid doubles.
+        if (this.herdrHidden() && n.agent) continue;
+        if (this.hidden) this.setShown(true);
+        this.queue.push(n);
+      }
+      if (this.notifySeen.size > 500) {
+        this.notifySeen = new Set(reqs.slice(-200));
+      }
+    } catch {
+    } finally {
+      this.notifyPolling = false;
+    }
+  }
+
+  parseNotifyRequest(name, raw) {
+    if (raw == null) return null;
+    let n;
+    try {
+      n = JSON.parse(stripBom(raw));
+    } catch {
+      return null;
+    }
+    if (!n || typeof n !== "object") return null;
+    const m = /^req-(\d+)-/.exec(name);
+    const stamp = m ? Number(m[1]) : 0;
+    // Stale requests (the companion also ignored anything older than 90 s).
+    if (stamp && Date.now() - stamp > 90000) return null;
+    const out = {
+      title: String(n.title ?? ""),
+      body: String(n.body ?? ""),
+      level: String(n.level ?? "info"),
+      agent: !!n.agent,
+      icon: String(n.icon ?? ""),
+      terminal: String(n.terminal ?? ""),
+    };
+    const list = agents() ?? [];
+    if (out.terminal) {
+      const a = list.find((x) => x.address === out.terminal);
+      if (a) {
+        const p = a.program || {};
+        // Toast requests often carry no icon: look it up from the agent.
+        if (p.icon) out.icon = p.icon;
+        else if (p.key) out.icon = `icons/${p.key}.svg`;
+        if (a.title) out.title = a.title;
+      }
+    }
+    // Herdr reports an agent's blocked toast as "error"; it is a warning that
+    // needs attention, not a failure. Red stays for real errors.
+    if (out.agent && out.level === "error") out.level = "attention";
+    if (!out.title.trim() && !out.body.trim()) return null;
+    return out;
+  }
+
+  // A press outside the settings panel closes it (the companion polled the
+  // global mouse button for this; herdr.cursor() exposes the same state).
+  checkSettingsOutsideClick(cx) {
+    if (!this.settingsOpen || this.sliderDrag || this.settingsDrag) return;
+    let c = null;
+    try {
+      if (typeof herdrHost.cursor === "function") c = herdrHost.cursor();
+    } catch {
+      c = null;
+    }
+    if (!c || !c.ok) return;
+    const scale = this.screen().scale || 1;
+    const x = c.x / scale;
+    const y = c.y / scale;
+    const inside =
+      x >= this.settingsX && x <= this.settingsX + SW && y >= this.settingsY && y <= this.settingsY + SH;
+    const down = !!c.left;
+    const pressedNow = down && !this.outsideDown;
+    this.outsideDown = down;
+    if (!this.outsideArmed) {
+      this.outsideArmed = true;
+      return;
+    }
+    if (pressedNow && !inside) {
+      this.closeSettings(cx);
+    }
   }
 
   loop(cx) {
@@ -1440,8 +1678,16 @@ export default class NotchIsland extends View {
       let last = Date.now();
       let first = true;
       for (;;) {
-        const busy = this.animating || this.snapAnim || this.shadowAlpha < 1;
-        const frameMs = busy ? 16 : this.spinning() || this.notice ? 33 : 100;
+        const busy = !this.hidden && (this.animating || this.snapAnim || this.shadowAlpha < 1);
+        const frameMs = this.hidden
+          ? 700
+          : busy
+            ? 16
+            : this.settingsOpen
+              ? 50
+              : this.spinning() || this.notice
+                ? 33
+                : 100;
         try {
           await cx.sleep(frameMs);
         } catch {
@@ -1457,29 +1703,45 @@ export default class NotchIsland extends View {
         last = now;
         let dirty = false;
         try {
-          if (this.snapAnim) {
-            this.stepSnap(now);
+          // Shown while Herdr is hidden (or always_show); a pending notice or
+          // the settings panel pulls it out while Herdr is visible.
+          const herdrHidden = this.herdrHidden();
+          const want = herdrHidden || !!this.notice || this.queue.length > 0 || this.settingsOpen;
+          if (want === this.hidden) {
+            this.setShown(want);
             dirty = true;
           }
-          if (this.animating) {
-            this.stepAnim(dt);
-            dirty = true;
-          } else if (this.shadowAlpha < 1 && this.cfg.animation) {
-            // The shadow fades in over the settle, like the companion did.
-            this.shadowAlpha = Math.min(1, this.shadowAlpha + dt / 0.11);
-            dirty = true;
+          if (!this.hidden) {
+            if (this.snapAnim) {
+              this.stepSnap(now);
+              dirty = true;
+            }
+            if (this.animating) {
+              this.stepAnim(dt);
+              dirty = true;
+            } else if (this.shadowAlpha < 1 && this.cfg.animation) {
+              // The shadow fades in over the settle, like the companion did.
+              this.shadowAlpha = Math.min(1, this.shadowAlpha + dt / 0.11);
+              dirty = true;
+            }
+            if (this.spinning()) {
+              this.spin = (this.spin + 4.5833 * dt) % TAU;
+              dirty = true;
+            }
           }
-          if (this.spinning()) {
-            this.spin = (this.spin + 4.5833 * dt) % TAU;
-            dirty = true;
+          if (this.pollAgents(herdrHidden)) dirty = true;
+          if (now >= this.nextNotifyPoll) {
+            this.nextNotifyPoll = now + (this.hidden ? 1200 : 700);
+            this.pollNotifyFiles();
           }
-          if (this.pollAgents()) dirty = true;
           if (this.saveDue && now >= this.saveDue) {
             this.saveDue = 0;
             this.saveConfig();
           }
           if (this.suppressClickUntil && now > this.suppressClickUntil) this.suppressClickUntil = 0;
-          if (!this.settingsOpen) {
+          if (!this.hidden && this.settingsOpen) {
+            this.checkSettingsOutsideClick(cx);
+          } else if (!this.hidden && !this.settingsOpen) {
             // The expanded panel's height follows the session count.
             const wantH = this.expanded && !this.notice ? this.expandedHeight((agents() ?? []).length) : null;
             if (wantH !== null && Math.abs(wantH - this.targetH) > 0.1) {
@@ -2412,9 +2674,16 @@ export default class NotchIsland extends View {
       );
       els.push(this.settingsHint(c, cx, cardY + 192 + 12, "外观修改会立即应用到刘海并写入 config.json。"));
     } else if (this.settingsTab === 1) {
-      const cardH = 16 + 52 * 3 + 44 + 44 * 3;
+      const cardH = 16 + 52 * 4 + 44 + 44 * 3;
       els.push(div().absolute().left(cx).top(cardY).w(cw).h(cardH).rounded(10).bg(c.card));
       let ry = cardY + 8;
+      els.push(
+        this.settingsToggleRow(c, rowX, ry, rowW, "始终显示", "Herdr 可见时也保持刘海显示", this.cfg.always_show, (cx2) =>
+          this.applySetting({ type: "toggle", key: "always_show" }, cx2),
+        ),
+      );
+      ry += 52;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
       els.push(
         this.settingsToggleRow(c, rowX, ry, rowW, "显示 Agent 图标", "收起时在刘海内列出各会话图标", this.cfg.show_icons, (cx2) =>
           this.applySetting({ type: "toggle", key: "show_icons" }, cx2),
@@ -2430,7 +2699,7 @@ export default class NotchIsland extends View {
       ry += 52;
       els.push(this.settingsDivider(c, rowX, ry, rowW));
       els.push(
-        this.settingsToggleRow(c, rowX, ry, rowW, "通知提示音", "状态通知弹出时播放提示音", this.cfg.sound, (cx2) =>
+        this.settingsToggleRow(c, rowX, ry, rowW, "通知提示音", "状态通知弹出时播放系统提示音", this.cfg.sound, (cx2) =>
           this.applySetting({ type: "toggle", key: "sound" }, cx2),
         ),
       );
