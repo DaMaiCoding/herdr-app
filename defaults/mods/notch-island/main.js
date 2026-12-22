@@ -866,32 +866,36 @@ export default class NotchIsland extends View {
   }
 
   // ---- hover ---------------------------------------------------------------
+  scheduleHoverExpand(cx, extraDelay, epoch) {
+    if (this.settingsOpen || this.notice || this.expanded || this.dragging || this.press || this.snapAnim) return;
+    const delay = this.cfg.hover_delay_ms + extraDelay;
+    const id = this.winId;
+    cx.spawn(async (c) => {
+      if (delay > 0) await c.sleep(delay);
+      if (
+        epoch !== this.hoverEpoch ||
+        !this.hovered ||
+        this.expanded ||
+        this.notice ||
+        this.dragging ||
+        this.press ||
+        this.snapAnim ||
+        this.settingsOpen ||
+        id !== this.winId
+      )
+        return;
+      this.expanded = true;
+      this.applyTarget(330, 0.7);
+      c.notify();
+    });
+  }
+
   onHover(hovered, cx) {
     if (hovered === this.hovered) return;
     this.hovered = hovered;
     const epoch = ++this.hoverEpoch;
     if (hovered) {
-      if (this.settingsOpen || this.notice || this.expanded || this.dragging || this.press || this.snapAnim) return;
-      const delay = this.cfg.hover_delay_ms;
-      const id = this.winId;
-      cx.spawn(async (c) => {
-        if (delay > 0) await c.sleep(delay);
-        if (
-          epoch !== this.hoverEpoch ||
-          !this.hovered ||
-          this.expanded ||
-          this.notice ||
-          this.dragging ||
-          this.press ||
-          this.snapAnim ||
-          this.settingsOpen ||
-          id !== this.winId
-        )
-          return;
-        this.expanded = true;
-        this.applyTarget(330, 0.7);
-        c.notify();
-      });
+      this.scheduleHoverExpand(cx, 0, epoch);
     } else {
       if (!this.expanded) return;
       const delay = this.cfg.leave_delay_ms;
@@ -947,7 +951,9 @@ export default class NotchIsland extends View {
       if (Math.hypot(dx, dy) < Math.max(4 * this.dims.s, 3)) return;
       p.moved = true;
       this.dragging = true;
-      this.expanded = false;
+      // An expanded panel stays expanded while dragged (it is drawn with the
+      // smaller suspended corner radius); dropping it near the top collapses
+      // and docks it in islandUp.
       this.snapAnim = null;
       this.hoverEpoch++;
     }
@@ -985,6 +991,21 @@ export default class NotchIsland extends View {
         this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), top);
       }
       this.syncFrame();
+    }
+    // A drag keeps GPUI's hover state on the shape, so on_hover does not fire
+    // again after release; restart the hover-expand delay ourselves when the
+    // pointer is still over the island (after a dock the snap takes 0.26 s).
+    const margin = this.marginX();
+    const inBody =
+      e.position &&
+      e.position.x >= margin &&
+      e.position.x <= margin + this.bodyW &&
+      e.position.y >= 0 &&
+      e.position.y <= this.bodyH;
+    if (inBody) {
+      this.hovered = true;
+      const epoch = ++this.hoverEpoch;
+      this.scheduleHoverExpand(cx, top <= this.dockThreshold() ? 300 : 0, epoch);
     }
     cx.notify();
   }
