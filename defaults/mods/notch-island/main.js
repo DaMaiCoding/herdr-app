@@ -1090,12 +1090,18 @@ export default class NotchIsland extends View {
     this.applyTarget(300, 0.78);
   }
 
-  dismissNotice() {
+  dismissNotice(cx) {
     if (!this.notice) return;
     this.notice = null;
     this.noticeDetail = false;
     this.noticeLayout = null;
     this.applyTarget(340, 0.88);
+    // The pointer may still rest on the island (GPUI sends no new hover event
+    // when it never left), so pick the hover expand back up after a notice.
+    if (cx && this.hovered && !this.expanded) {
+      const epoch = ++this.hoverEpoch;
+      this.scheduleHoverExpand(cx, 0, epoch);
+    }
   }
 
   clickNotice(n, cx) {
@@ -1487,7 +1493,7 @@ export default class NotchIsland extends View {
                 const hold = this.noticeDetail ? this.cfg.notification_seconds * 1000 : 300;
                 this.noticeDeadline = now + hold;
               } else if (now >= this.noticeDeadline) {
-                this.dismissNotice();
+                this.dismissNotice(cx);
                 dirty = true;
               }
             } else if (this.queue.length && !this.expanded && !this.animating && !this.hovered && !this.dragging && !this.press) {
