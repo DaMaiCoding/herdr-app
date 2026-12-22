@@ -18,6 +18,14 @@ try {
     Assert ((Get-Content "$destination\herdr-app.svg") -eq "icon") "First install lost the icon"
     Assert (Test-Path "$destination\uninstall.ps1") "First install lost the uninstaller"
 
+    # The shortcut must carry the app's AppUserModelID, or Windows shows a
+    # pinned Herdr and a running one as two taskbar buttons.
+    $shortcut = Join-Path $tmp "Herdr.lnk"
+    New-HerdrShortcut $shortcut "$destination\herdr-app.exe"
+    Assert ([HerdrShortcut]::GetAppId($shortcut) -eq "dev.herdr.app") "Shortcut has no AppUserModelID"
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+    Assert ($link.TargetPath -eq "$destination\herdr-app.exe") "Shortcut target is wrong"
+
     Set-Content -LiteralPath $binary -Value "new build"
     Install-HerdrAppFiles $binary $icon $destination
     Assert ((Get-Content "$destination\herdr-app.exe") -eq "new build") "Replacement kept the old binary"
