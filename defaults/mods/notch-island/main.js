@@ -57,6 +57,7 @@ const DEFAULT_CONFIG = {
   hover_delay_ms: 200,
   leave_delay_ms: 120,
   animation: true,
+  display: null,
 };
 
 const BAR_MIN_H = 30;
@@ -275,6 +276,8 @@ function normalizeConfig(raw) {
     hover_delay_ms: clamp(num(src.hover_delay_ms, d.hover_delay_ms), 0, 1000),
     leave_delay_ms: clamp(num(src.leave_delay_ms, d.leave_delay_ms), 0, 1000),
     animation: bool(src.animation, d.animation),
+    // The display the island docks to, by device name (e.g. \\.\DISPLAY18).
+    display: typeof src.display === "string" && src.display ? src.display : null,
   };
 }
 
@@ -526,6 +529,11 @@ export default class NotchIsland extends View {
     this.frameW = 0;
     this.frameH = 0;
 
+    // Displays, in global logical desktop coordinates (primary top-left = 0,0).
+    this.monitors = null;
+    this.displayBusy = false;
+    this.displayCheckedAt = 0;
+
     // Settings panel.
     this.settingsOpen = false;
     this.settingsTab = 0;
@@ -542,6 +550,7 @@ export default class NotchIsland extends View {
     this.loadConfig(cx);
     this.watchConfig(cx);
     this.syncFrame();
+    this.refreshDisplays();
     this.startNotifyFeed(cx);
     this.loop(cx);
   }
@@ -562,6 +571,98 @@ export default class NotchIsland extends View {
     return { width: 1920, height: 1080, scale: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
   }
 
+  // ---- displays -------------------------------------------------------------
+  // Positions are global logical desktop pixels, the primary screen's
+  // top-left at (0, 0); a display to the left or above it has negative x/y.
+  // The mod-window API uses the same space for "free" frames, so the island
+  // can be dragged to a secondary display and docked to its top-center.
+  primaryScreen() {
+    const s = this.screen();
+    return { name: "", x: 0, y: 0, width: s.width, height: s.height, primary: true };
+  }
+  displays() {
+    return Array.isArray(this.monitors) && this.monitors.length ? this.monitors : [this.primaryScreen()];
+  }
+  dockDisplay() {
+    const list = this.displays();
+    if (this.cfg.display) {
+      const hit = list.find((m) => m.name && m.name === this.cfg.display);
+      if (hit) return hit;
+    }
+    return list.find((m) => m.primary) ?? list[0];
+  }
+  displayAt(x, y) {
+    const list = this.displays();
+    let best = list[0] ?? this.primaryScreen();
+    let bestDist = Infinity;
+    for (const m of list) {
+      const dx = x < m.x ? m.x - x : x > m.x + m.width ? x - (m.x + m.width) : 0;
+      const dy = y < m.y ? m.y - y : y > m.y + m.height ? y - (m.y + m.height) : 0;
+      const d = dx * dx + dy * dy;
+      if (d < bestDist) {
+        bestDist = d;
+        best = m;
+      }
+    }
+    return best;
+  }
+  dockCx(mon = this.dockDisplay()) {
+    return mon.x + mon.width / 2;
+  }
+  dockTop(mon = this.dockDisplay()) {
+    return mon.y + (this.notice ? this.dims.gap : 0);
+  }
+  setDockDisplay(mon) {
+    if (!mon || !mon.name || this.cfg.display === mon.name) return;
+    this.cfg = normalizeConfig({ ...this.cfg, display: mon.name });
+    this.scheduleSave(80);
+  }
+  maybeRefreshDisplays() {
+    if (this.displayBusy) return;
+    if (Date.now() - this.displayCheckedAt < 4000) return;
+    this.refreshDisplays();
+  }
+  refreshDisplays() {
+    if (this.displayBusy) return;
+    if (typeof herdrHost.checking === "function" && herdrHost.checking()) return;
+    this.displayBusy = true;
+    this.displayCheckedAt = Date.now();
+    const script =
+      "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::AllScreens | ForEach-Object { [pscustomobject]@{ name=$_.DeviceName; x=$_.Bounds.X; y=$_.Bounds.Y; width=$_.Bounds.Width; height=$_.Bounds.Height; primary=$_.Primary } } | ConvertTo-Json -Compress";
+    Promise.resolve()
+      .then(() => exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 5000 }))
+      .then((r) => {
+        if (!r || r.code !== 0 || !r.stdout) return;
+        const parsed = JSON.parse(String(r.stdout).trim());
+        const rows = Array.isArray(parsed) ? parsed : [parsed];
+        const scr = this.screen();
+        const prim = rows.find((row) => row && row.primary) ?? rows[0];
+        const pw = prim ? num(prim.width, 0) : 0;
+        // DPI-unaware PowerShell already reports the primary in logical px;
+        // if it isn't, rescale to the app's logical screen size.
+        const k = pw > 0 && Number.isFinite(scr.width) ? scr.width / pw : 1;
+        const list = [];
+        for (const row of rows) {
+          if (!row) continue;
+          const x = num(row.x, NaN);
+          const y = num(row.y, NaN);
+          const w = num(row.width, NaN);
+          const h = num(row.height, NaN);
+          if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+          list.push({ name: String(row.name ?? ""), x: x * k, y: y * k, width: w * k, height: h * k, primary: !!row.primary });
+        }
+        if (!list.length) return;
+        list.sort((a, b) => (b.primary ? 1 : 0) - (a.primary ? 1 : 0) || a.x - b.x || a.y - b.y);
+        const same = this.monitors && JSON.stringify(this.monitors) === JSON.stringify(list);
+        this.monitors = list;
+        if (!same) this.syncFrame();
+      })
+      .catch(() => {})
+      .then(() => {
+        this.displayBusy = false;
+      });
+  }
+
   marginX() {
     return 20 * this.dims.s;
   }
@@ -573,7 +674,7 @@ export default class NotchIsland extends View {
   }
   islandTop() {
     if (this.freePos) return this.freePos.top;
-    return this.notice ? this.dims.gap : 0;
+    return this.dockTop();
   }
 
   // ---- config I/O -----------------------------------------------------------
@@ -758,6 +859,7 @@ export default class NotchIsland extends View {
     this.targetH = this.dims.ch;
     if (show) {
       this.hidden = false;
+      this.maybeRefreshDisplays();
       // Re-seed the status map: transitions while hidden raise no notice.
       this.fresh = true;
       if (this.pinned) {
@@ -821,13 +923,17 @@ export default class NotchIsland extends View {
       });
       return;
     }
-    const scr = this.screen();
-    const fx = (scr.width - w) / 2;
-    const fy = this.notice ? this.dims.gap : 0;
+    // Docked: top-center of the display the island belongs to. "notch"
+    // placement would always center on the primary screen, so position a
+    // docked island freely on whichever display is selected.
+    const mon = this.dockDisplay();
+    const fx = mon.x + (mon.width - w) / 2;
+    const fy = mon.y + (this.notice ? this.dims.gap : 0);
     this.frameX = fx;
     this.frameY = fy;
     setWindowFrame(this.winId, {
-      placement: "notch",
+      placement: "free",
+      x: Math.round(fx * 100) / 100,
       y: Math.round(fy * 100) / 100,
       width: Math.round(w * 100) / 100,
       height: Math.round(h * 100) / 100,
@@ -917,9 +1023,9 @@ export default class NotchIsland extends View {
 
   // Snap the island back to the top-center (after pinning or dropping near
   // the top edge), tweening position and the notch flare together.
-  startSnap() {
-    const scr = this.screen();
-    const from = this.freePos ?? { cx: scr.width / 2, top: this.islandTop() };
+  startSnap(mon = this.dockDisplay()) {
+    const target = mon ?? this.dockDisplay();
+    const from = this.freePos ?? { cx: this.dockCx(target), top: this.islandTop() };
     this.hoverEpoch++;
     this.dragging = false;
     if (!this.cfg.animation) {
@@ -934,8 +1040,8 @@ export default class NotchIsland extends View {
       dur: 0.26,
       fromCx: from.cx,
       fromTop: from.top,
-      toCx: scr.width / 2,
-      toTop: 0,
+      toCx: target.x + target.width / 2,
+      toTop: target.y,
       fromMorph: this.morphT,
       toMorph: 1,
     };
@@ -1021,10 +1127,12 @@ export default class NotchIsland extends View {
   islandDown(e, cx) {
     if (this.settingsOpen || this.notice) return;
     if (this.pinned) return;
+    this.maybeRefreshDisplays();
     const scrX = this.frameX + e.position.x;
     const scrY = this.frameY + e.position.y;
-    const curCx = this.freePos ? this.freePos.cx : this.frameX + this.marginX() + this.bodyW / 2;
-    const curTop = this.freePos ? this.freePos.top : this.frameY;
+    const home = this.dockDisplay();
+    const curCx = this.freePos ? this.freePos.cx : this.dockCx(home);
+    const curTop = this.freePos ? this.freePos.top : this.dockTop(home);
     this.press = {
       startX: scrX,
       startY: scrY,
@@ -1055,12 +1163,16 @@ export default class NotchIsland extends View {
       this.snapAnim = null;
       this.hoverEpoch++;
     }
-    const scr = this.screen();
-    const cxWanted = clamp(scrX - p.offCx, 0, scr.width);
-    const topWanted = clamp(scrY - p.offTop, 0, Math.max(0, scr.height - 10));
+    // Follow the pointer across displays: clamp to the display under it, so
+    // the island can cross onto a secondary screen beside the primary one.
+    const wantCx = scrX - p.offCx;
+    const wantTop = scrY - p.offTop;
+    const scr = this.displayAt(wantCx, wantTop);
+    const cxWanted = clamp(wantCx, scr.x, scr.x + scr.width);
+    const topWanted = clamp(wantTop, scr.y, scr.y + Math.max(0, scr.height - 10));
     this.freePos = { cx: cxWanted, top: topWanted };
     if (this.dims.shape === "notch") {
-      this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), topWanted);
+      this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), topWanted - scr.y);
     }
     this.syncFrame();
     cx.notify();
@@ -1077,16 +1189,18 @@ export default class NotchIsland extends View {
     this.dragging = false;
     this.suppressClickUntil = Date.now() + 180;
     const top = this.islandTop();
-    if (top <= this.dockThreshold()) {
-      // Dropped near the top: collapse and snap back into the notch.
+    const home = this.freePos ? this.displayAt(this.freePos.cx, this.freePos.top) : this.dockDisplay();
+    this.setDockDisplay(home);
+    if (top - home.y <= this.dockThreshold()) {
+      // Dropped near the top: collapse and snap into that display's notch.
       if (this.expanded) {
         this.expanded = false;
         this.applyTarget(620, 1.0);
       }
-      this.startSnap();
+      this.startSnap(home);
     } else {
       if (this.dims.shape === "notch") {
-        this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), top);
+        this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), top - home.y);
       }
       this.syncFrame();
     }
@@ -1103,7 +1217,7 @@ export default class NotchIsland extends View {
     if (inBody) {
       this.hovered = true;
       const epoch = ++this.hoverEpoch;
-      this.scheduleHoverExpand(cx, top <= this.dockThreshold() ? 300 : 0, epoch);
+      this.scheduleHoverExpand(cx, top - home.y <= this.dockThreshold() ? 300 : 0, epoch);
     }
     cx.notify();
   }
@@ -1333,9 +1447,9 @@ export default class NotchIsland extends View {
     this.targetH = this.dims.ch;
     this.velW = 0;
     this.velH = 0;
-    const scr = this.screen();
-    this.settingsX = Math.max(0, Math.round((scr.width - SW) / 2));
-    this.settingsY = Math.max(0, Math.round((scr.height - SH) / 2));
+    const mon = this.dockDisplay();
+    this.settingsX = Math.round(mon.x + Math.max(0, (mon.width - SW) / 2));
+    this.settingsY = Math.round(mon.y + Math.max(0, (mon.height - SH) / 2));
     this.syncFrame();
     cx.notify();
   }
@@ -1486,13 +1600,13 @@ export default class NotchIsland extends View {
       return;
     }
     if (!this.settingsDrag) return;
-    const scr = this.screen();
+    const mon = this.dockDisplay();
     const cursorX = this.settingsX + e.position.x;
     const cursorY = this.settingsY + e.position.y;
     let nx = cursorX - this.settingsDrag.offX;
     let ny = cursorY - this.settingsDrag.offY;
-    nx = clamp(nx, -(SW - 120), scr.width - 120);
-    ny = clamp(ny, 0, scr.height - 80);
+    nx = clamp(nx, mon.x - (SW - 120), mon.x + mon.width - 120);
+    ny = clamp(ny, mon.y, mon.y + mon.height - 80);
     this.settingsX = Math.round(nx);
     this.settingsY = Math.round(ny);
     this.syncFrame();
@@ -2057,7 +2171,7 @@ export default class NotchIsland extends View {
     const s = this.dims.s;
     const p = this.pal;
     const size = 18 * s;
-    const btn = (id, icon, color, hoverColor, right, tip, action) =>
+    const btn = (id, icon, color, hoverColor, right, action) =>
       div()
         .id(id)
         .absolute()
@@ -2070,7 +2184,6 @@ export default class NotchIsland extends View {
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .tooltip(tip)
         .hover((style) => style.bg(p.buttonHover))
         .on_hover((hovered, cx) => {
           if (hovered) this.hoverBtn = id;
@@ -2087,8 +2200,8 @@ export default class NotchIsland extends View {
         .child(svg(icon).size(14 * s).flex_none().text_color(this.hoverBtn === id ? hoverColor : color));
     const pinIcon = this.pinned ? "mods/notch-island/pin.svg" : "mods/notch-island/pin-off.svg";
     return [
-      btn("notch-settings-btn", "mods/notch-island/settings.svg", p.dim, p.fg, false, "设置", (cx) => this.openSettings(cx)),
-      btn("notch-pin-btn", pinIcon, this.pinned ? p.pin : p.dim, this.pinned ? p.pin : p.fg, true, this.pinned ? "固定顶部" : "取消固定后可拖动", (cx) => this.togglePin(cx)),
+      btn("notch-settings-btn", "mods/notch-island/settings.svg", p.dim, p.fg, false, (cx) => this.openSettings(cx)),
+      btn("notch-pin-btn", pinIcon, this.pinned ? p.pin : p.dim, this.pinned ? p.pin : p.fg, true, (cx) => this.togglePin(cx)),
     ];
   }
 
