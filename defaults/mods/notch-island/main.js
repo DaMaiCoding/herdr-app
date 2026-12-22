@@ -63,19 +63,30 @@ const DEFAULT_CONFIG = {
 const BAR_MIN_H = 30;
 const SHADOW_DY = 1;
 // Stacked outline layers fitted to the companion's blurred drop shadow (about
-// 0.3 at the edge, fading out over 19px). `d` and the padding scale with the
-// island's scale.
+// 0.3 at the edge, fading out over 18px). `d` and the padding scale with the
+// island's scale. One outline per logical pixel with small per-layer alphas:
+// coarser 2px steps produced visible concentric dark rings ("stacked
+// shadows") on light backgrounds, because each outline has a hard edge.
 const SHADOW_LAYERS = [
-  { d: 0, a: 0.0476 },
-  { d: 2, a: 0.0766 },
-  { d: 4, a: 0.0398 },
-  { d: 6, a: 0.058 },
-  { d: 8, a: 0.034 },
-  { d: 10, a: 0.036 },
-  { d: 12, a: 0.0166 },
-  { d: 14, a: 0.0194 },
-  { d: 16, a: 0.0141 },
-  { d: 18, a: 0.006 },
+  { d: 0, a: 0.02501 },
+  { d: 1, a: 0.04497 },
+  { d: 2, a: 0.04054 },
+  { d: 3, a: 0.02704 },
+  { d: 4, a: 0.01818 },
+  { d: 5, a: 0.02448 },
+  { d: 6, a: 0.03188 },
+  { d: 7, a: 0.0228 },
+  { d: 8, a: 0.01622 },
+  { d: 9, a: 0.01788 },
+  { d: 10, a: 0.0195 },
+  { d: 11, a: 0.01221 },
+  { d: 12, a: 0.00766 },
+  { d: 13, a: 0.00888 },
+  { d: 14, a: 0.01017 },
+  { d: 15, a: 0.00854 },
+  { d: 16, a: 0.00724 },
+  { d: 17, a: 0.00524 },
+  { d: 18, a: 0.00363 },
 ];
 
 // Settings panel (logical px; fixed so the panel does not jump when the
@@ -488,6 +499,17 @@ export default class NotchIsland extends View {
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
+    // The window's body-area envelope (logical px). While an animation runs
+    // the native window stays at this size instead of being resized on every
+    // frame: it grows once when the animation starts and shrinks once when it
+    // settles.
+    this.envW = 163;
+    this.envH = 30;
+    this.animStartedAt = 0;
+    this.lastFrameKey = "";
+    this.loopWake = null;
+    this.redrawCtx = null;
+    this.redrawPending = false;
     this.shadowAlpha = 1;
     this.k = 330;
     this.zeta = 0.7;
@@ -509,6 +531,8 @@ export default class NotchIsland extends View {
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
     this.targetH = this.dims.ch;
+    this.envW = this.dims.cw;
+    this.envH = this.dims.ch;
     const home = appHome();
     this.cfgDir = `${home}/data/notch-island`;
     this.cfgPath = `${this.cfgDir}/config.json`;
@@ -857,6 +881,8 @@ export default class NotchIsland extends View {
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
     this.targetH = this.dims.ch;
+    this.envW = this.dims.cw;
+    this.envH = this.dims.ch;
     if (show) {
       this.hidden = false;
       this.maybeRefreshDisplays();
@@ -875,11 +901,59 @@ export default class NotchIsland extends View {
     }
   }
 
+  // Wakes the main loop right away so an animation that starts from an idle
+  // poll tick does not sit still until that tick's sleep ends.
+  wakeLoop() {
+    const w = this.loopWake;
+    this.loopWake = null;
+    if (w) {
+      try {
+        w();
+      } catch {}
+    }
+  }
+
+  // Sends a frame to the window only when its rounded geometry changed.
+  sendFrame(x, y, w, h) {
+    const rx = Math.round(x * 100) / 100;
+    const ry = Math.round(y * 100) / 100;
+    const rw = Math.round(w * 100) / 100;
+    const rh = Math.round(h * 100) / 100;
+    const key = `${rx},${ry},${rw},${rh}`;
+    if (key === this.lastFrameKey) return;
+    this.lastFrameKey = key;
+    setWindowFrame(this.winId, { placement: "free", x: rx, y: ry, width: rw, height: rh });
+    // The frame is applied by the host a moment later; without a redraw right
+    // after it, the resized window keeps showing the previous surface clipped
+    // or stretched for a frame (a blink/jolt when the animation settles).
+    const ctx = this.redrawCtx;
+    if (ctx && !this.redrawPending) {
+      this.redrawPending = true;
+      try {
+        ctx.timer.after(1, (c) => {
+          this.redrawPending = false;
+          try {
+            c.notify();
+          } catch {}
+        });
+      } catch {
+        this.redrawPending = false;
+      }
+    }
+  }
+
+  // Left edge of the island body inside the window canvas: the body stays
+  // horizontally centered in the (possibly larger) animation envelope.
+  bodyLeft() {
+    return this.marginX() + Math.max(0, (this.envW - this.bodyW) / 2);
+  }
+
   syncFrame() {
     if (!this.winId) return;
     if (this.hidden) {
       if (!this.parked) {
         this.parked = true;
+        this.lastFrameKey = "";
         // Way off the virtual desktop: a hidden window keeps its placement
         // and size bookkeeping while nothing is on screen.
         this.frameX = -20000;
@@ -894,33 +968,35 @@ export default class NotchIsland extends View {
       this.frameY = this.settingsY;
       this.frameW = SW;
       this.frameH = SH;
-      setWindowFrame(this.winId, {
-        placement: "free",
-        x: Math.round(this.settingsX * 100) / 100,
-        y: Math.round(this.settingsY * 100) / 100,
-        width: SW,
-        height: SH,
-      });
+      this.sendFrame(this.settingsX, this.settingsY, SW, SH);
       return;
+    }
+    // During an animation the native window keeps the largest size the shape
+    // needs (now, its target and a little overshoot room), so its size only
+    // changes once at the start and once at the settle — never every frame.
+    // Resizing the window per frame forces the renderer to rebuild its surface
+    // each time, which is what made expand/collapse look choppy.
+    if (this.animating) {
+      const ew = Math.max(this.envW, Math.ceil(Math.max(this.bodyW, this.targetW)));
+      const eh = Math.max(this.envH, Math.ceil(Math.max(this.bodyH, this.targetH)));
+      this.envW = ew;
+      this.envH = eh;
+    } else if (!this.snapAnim) {
+      this.envW = this.bodyW;
+      this.envH = this.bodyH;
     }
     const margin = this.marginX();
     const pad = this.shadowPad();
-    const w = this.bodyW + margin * 2;
-    const h = this.bodyH + pad;
+    const w = this.envW + margin * 2;
+    const h = this.envH + pad;
     this.frameW = w;
     this.frameH = h;
     if (this.freePos) {
-      const fx = this.freePos.cx - (this.bodyW / 2 + margin);
+      const fx = this.freePos.cx - w / 2;
       const fy = this.freePos.top;
       this.frameX = fx;
       this.frameY = fy;
-      setWindowFrame(this.winId, {
-        placement: "free",
-        x: Math.round(fx * 100) / 100,
-        y: Math.round(fy * 100) / 100,
-        width: Math.round(w * 100) / 100,
-        height: Math.round(h * 100) / 100,
-      });
+      this.sendFrame(fx, fy, w, h);
       return;
     }
     // Docked: top-center of the display the island belongs to. "notch"
@@ -931,13 +1007,7 @@ export default class NotchIsland extends View {
     const fy = mon.y + (this.notice ? this.dims.gap : 0);
     this.frameX = fx;
     this.frameY = fy;
-    setWindowFrame(this.winId, {
-      placement: "free",
-      x: Math.round(fx * 100) / 100,
-      y: Math.round(fy * 100) / 100,
-      width: Math.round(w * 100) / 100,
-      height: Math.round(h * 100) / 100,
-    });
+    this.sendFrame(fx, fy, w, h);
   }
 
   expandedHeight(count) {
@@ -969,10 +1039,12 @@ export default class NotchIsland extends View {
     if (!this.cfg.animation) {
       this.bodyW = w;
       this.bodyH = h;
+      this.animating = false;
       this.velW = 0;
       this.velH = 0;
-      this.animating = false;
       this.shadowAlpha = 1;
+      this.envW = w;
+      this.envH = h;
       this.syncFrame();
       return;
     }
@@ -988,11 +1060,20 @@ export default class NotchIsland extends View {
       this.velW = 0;
       this.velH = 0;
       this.animating = false;
+      this.envW = w;
+      this.envH = h;
       this.syncFrame();
       return;
     }
+    // Size the animation envelope for the whole transition up front. The 6%
+    // slack covers the spring's overshoot (zeta 0.7 peaks around 4.6%), so the
+    // window does not have to grow again mid-animation.
+    this.envW = Math.ceil(Math.max(this.envW, w + Math.abs(w - this.bodyW) * 0.06 + 1, this.bodyW));
+    this.envH = Math.ceil(Math.max(this.envH, h + Math.abs(h - this.bodyH) * 0.06 + 1, this.bodyH));
     this.animating = true;
+    this.animStartedAt = Date.now();
     this.syncFrame();
+    this.wakeLoop();
   }
 
   stepAnim(dt) {
@@ -1017,7 +1098,10 @@ export default class NotchIsland extends View {
     this.bodyH = h;
     this.velW = vw;
     this.velH = vh;
-    if (settled) this.animating = false;
+    if (settled) {
+      this.animating = false;
+      this.animStartedAt = Date.now();
+    }
     this.syncFrame();
   }
 
@@ -1045,6 +1129,8 @@ export default class NotchIsland extends View {
       fromMorph: this.morphT,
       toMorph: 1,
     };
+    this.animStartedAt = Date.now();
+    this.wakeLoop();
   }
 
   stepSnap(now) {
@@ -1207,11 +1293,11 @@ export default class NotchIsland extends View {
     // A drag keeps GPUI's hover state on the shape, so on_hover does not fire
     // again after release; restart the hover-expand delay ourselves when the
     // pointer is still over the island (after a dock the snap takes 0.26 s).
-    const margin = this.marginX();
+    const bx = this.bodyLeft();
     const inBody =
       e.position &&
-      e.position.x >= margin &&
-      e.position.x <= margin + this.bodyW &&
+      e.position.x >= bx &&
+      e.position.x <= bx + this.bodyW &&
       e.position.y >= 0 &&
       e.position.y <= this.bodyH;
     if (inBody) {
@@ -1445,6 +1531,8 @@ export default class NotchIsland extends View {
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
     this.targetH = this.dims.ch;
+    this.envW = this.dims.cw;
+    this.envH = this.dims.ch;
     this.velW = 0;
     this.velH = 0;
     const mon = this.dockDisplay();
@@ -1467,6 +1555,8 @@ export default class NotchIsland extends View {
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
     this.targetH = this.dims.ch;
+    this.envW = this.dims.cw;
+    this.envH = this.dims.ch;
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
@@ -1792,31 +1882,38 @@ export default class NotchIsland extends View {
 
   loop(cx) {
     cx.spawn(async (cx) => {
+      this.redrawCtx = cx;
       let last = Date.now();
       let first = true;
+      let prevBusy = false;
+      let wait = 0;
       for (;;) {
-        const busy = !this.hidden && (this.animating || this.snapAnim || this.shadowAlpha < 1);
-        const frameMs = this.hidden
-          ? 700
-          : busy
-            ? 16
-            : this.settingsOpen
-              ? 50
-              : this.spinning() || this.notice
-                ? 33
-                : 100;
-        try {
-          await cx.sleep(frameMs);
-        } catch {
-          break;
+        if (wait > 0) {
+          // Sleep until the next tick, or until wakeLoop() says an animation
+          // started and wants this tick right now.
+          try {
+            await Promise.race([cx.sleep(wait), new Promise((res) => { this.loopWake = res; })]);
+          } catch {
+            break;
+          }
         }
+        const wake = Date.now();
         if (first) {
           first = false;
           // The frame may have landed before the window was registered.
           this.syncFrame();
         }
-        const now = Date.now();
-        const dt = clamp((now - last) / 1000, 0.001, 0.04);
+        const busyNow = !this.hidden && (this.animating || this.snapAnim || this.shadowAlpha < 1);
+        let dt = clamp((wake - last) / 1000, 0.001, 0.04);
+        if (busyNow && !prevBusy) {
+          // The animation just began: advance from the moment its target
+          // changed instead of banking the idle poll sleep into the first
+          // frame, which used to make the motion start with a jump.
+          const started = this.animStartedAt || wake;
+          dt = clamp((wake - started) / 1000, 0.001, 0.024);
+        }
+        prevBusy = busyNow;
+        const now = wake;
         last = now;
         let dirty = false;
         try {
@@ -1890,6 +1987,22 @@ export default class NotchIsland extends View {
             break;
           }
         }
+        // Pace the next tick: while animating, aim for one ~60 Hz period and
+        // subtract the time this tick already spent. The requested sleep stays
+        // below the 15.6 ms Windows timer tick: asking for 16 ms crosses two
+        // ticks and stretches every frame to ~31 ms (a visibly choppy 30 fps).
+        const busyAfter = !this.hidden && (this.animating || this.snapAnim || this.shadowAlpha < 1);
+        const frameMs = this.hidden
+          ? 700
+          : busyAfter
+            ? 12
+            : this.settingsOpen
+              ? 50
+              : this.spinning() || this.notice
+                ? 25
+                : 100;
+        const spent = Date.now() - wake;
+        wait = busyAfter ? Math.max(2, frameMs - spent) : frameMs;
       }
     });
   }
@@ -1918,15 +2031,19 @@ export default class NotchIsland extends View {
     return { flare, flareH, radius: notchR, roundR, t: clamp(morph, 0, 1) };
   }
 
-  paths(w, h, pc, morph, isDetail) {
+  paths(w, h, pc, morph, isDetail, bx) {
     const d = this.dims;
     const s = d.s;
-    const margin = this.marginX();
-    const key = `${d.shape}|${Math.round(s * 100)}|${Math.round(d.flare * 10)}|${Math.round(d.radius * 10)}|${isDetail ? 1 : 0}|${Math.round(w * 20)}|${Math.round(h * 20)}|${Math.round(pc * 200)}|${Math.round(morph * 100)}`;
+    // Shadows are skipped while an animation runs (shadowAlpha is 0 then):
+    // rebuilding nine inflated outlines per frame is pure waste once they are
+    // not drawn. The flag is part of the key so a cached shadowless entry is
+    // never reused once the shadow fades back in.
+    const withShadow = this.shadowAlpha > 0.01;
+    const key = `${d.shape}|${Math.round(s * 100)}|${Math.round(d.flare * 10)}|${Math.round(d.radius * 10)}|${isDetail ? 1 : 0}|${Math.round(bx * 20)}|${Math.round(w * 20)}|${Math.round(h * 20)}|${Math.round(pc * 200)}|${Math.round(morph * 100)}|${withShadow ? 1 : 0}`;
     const hit = this.shapeCache.get(key);
     if (hit) return hit;
     const sp = this.shapeParams(w, h, pc, morph, isDetail);
-    const pts = morphPolygon(margin, 0, w, h, sp.flare, sp.flareH, sp.radius, sp.roundR, sp.t);
+    const pts = morphPolygon(bx, 0, w, h, sp.flare, sp.flareH, sp.radius, sp.roundR, sp.t);
     let fill = null;
     let rim = null;
     try {
@@ -1936,24 +2053,26 @@ export default class NotchIsland extends View {
     // The companion drew a blurred, slightly lowered copy of the outline.
     // Stack inflated copies at the fitted alphas above.
     const shadows = [];
-    for (const layer of SHADOW_LAYERS) {
-      const dd = layer.d * s;
-      const spts = morphPolygon(
-        margin - dd,
-        SHADOW_DY * s - dd,
-        w + 2 * dd,
-        h + 2 * dd,
-        sp.flare + dd,
-        sp.flareH,
-        sp.radius + dd,
-        sp.roundR + dd,
-        sp.t,
-      );
-      let path = null;
-      try {
-        path = PathBuilder.fill().add_polygon(spts, true).build();
-      } catch {}
-      if (path) shadows.push({ path, a: layer.a });
+    if (withShadow) {
+      for (const layer of SHADOW_LAYERS) {
+        const dd = layer.d * s;
+        const spts = morphPolygon(
+          bx - dd,
+          SHADOW_DY * s - dd,
+          w + 2 * dd,
+          h + 2 * dd,
+          sp.flare + dd,
+          sp.flareH,
+          sp.radius + dd,
+          sp.roundR + dd,
+          sp.t,
+        );
+        let path = null;
+        try {
+          path = PathBuilder.fill().add_polygon(spts, true).build();
+        } catch {}
+        if (path) shadows.push({ path, a: layer.a });
+      }
     }
     const out = { fill, rim, shadows };
     if (this.shapeCache.size > 200) this.shapeCache.clear();
@@ -1961,11 +2080,11 @@ export default class NotchIsland extends View {
     return out;
   }
 
-  bgLayer(w, h, pc, morph, isDetail) {
-    const ps = this.paths(w, h, pc, morph, isDetail);
+  bgLayer(w, h, pc, morph, isDetail, bx) {
+    const ps = this.paths(w, h, pc, morph, isDetail, bx);
     const margin = this.marginX();
     const pad = this.shadowPad();
-    const layer = div().absolute().top(0).left(0).w(margin * 2 + w).h(h + pad);
+    const layer = div().absolute().top(0).left(0).w(this.envW + margin * 2).h(this.envH + pad);
     if (this.shadowAlpha > 0.01 && ps.shadows.length) {
       for (const s of ps.shadows) {
         const a = Math.round(s.a * 255 * this.shadowAlpha);
@@ -2400,14 +2519,19 @@ export default class NotchIsland extends View {
     const morph = notice ? 0 : this.morphT;
     const expandedLook = !notice && (this.expanded || pc > 0.35);
     const reveal = !notice && (this.expanded || pc > 0) ? smoothstep(0.55, 0.92, pc) : 0;
+    const bx = this.bodyLeft();
 
     const body = div()
       .id("notch-island")
       .absolute()
       .top(0)
-      .left(margin)
+      .left(bx)
       .w(w)
       .h(h)
+      // The animation keeps the native window at its larger envelope, so the
+      // window edge no longer clips the shrinking body: clip it here, or the
+      // list rows/footer spill outside the shape while it collapses.
+      .overflow_hidden()
       .on_hover((hovered, cx) => this.onHover(hovered, cx))
       .on_mouse_down("left", (e, cx) => this.islandDown(e, cx))
       .on_window_mouse_move((e, cx) => this.islandMove(e, cx))
@@ -2435,14 +2559,14 @@ export default class NotchIsland extends View {
       }
     }
 
-    const canvasW = w + margin * 2;
+    const canvasW = this.envW + margin * 2;
     const canvas = div()
       .id("notch-canvas")
       .w(canvasW)
-      .h(h + pad)
+      .h(this.envH + pad)
       .relative()
       .when(this.cfg.opacity < 0.999, (el) => el.opacity(this.cfg.opacity))
-      .child(this.bgLayer(w, h, pc, morph, !!isDetail))
+      .child(this.bgLayer(w, h, pc, morph, !!isDetail, bx))
       .child(body);
     return canvas;
   }

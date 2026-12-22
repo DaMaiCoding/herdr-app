@@ -286,6 +286,11 @@ pub fn options(spec: &OpenSpec, screen: &Screen, frame: &Frame, display_id: Disp
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
+        // A non-activating pop-up (the notch bar) never becomes the active
+        // window, so GPUI's default 30 fps cap for inactive windows would
+        // throttle every hover/expand animation to ~34 ms frames. Mod windows
+        // only draw on demand (notify), so lift the cap and present at vsync.
+        inactive_frame_interval: None,
         app_id: Some(crate::app_id()),
         window_background: spec.background(),
         window_decorations: None,
