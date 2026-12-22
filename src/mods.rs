@@ -569,6 +569,8 @@ pub enum Request {
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
     /// The Windows tray icon asks for the main window to come back (tray.rs).
     TrayShow,
+    /// The Windows tray menu's restart: quit and open the app again (tray.rs).
+    TrayRestart,
     /// The Windows tray menu's close: quit for real (tray.rs).
     TrayQuit,
 }

@@ -5000,6 +5000,13 @@ impl AppWindow {
                 cx.activate(true);
                 window.activate_window();
             }
+            Request::TrayRestart => {
+                if crate::update::relaunch() {
+                    cx.quit();
+                } else {
+                    tracing::warn!("tray: cannot restart Herdr");
+                }
+            }
             Request::TrayQuit => cx.quit(),
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);

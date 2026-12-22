@@ -1,7 +1,7 @@
 //! The Windows notification area (system tray) icon. Closing Herdr's main
 //! window hides it there instead of quitting: terminals in `hc`, mods and
 //! their windows (the notch) keep running. The tray icon's menu brings the
-//! window back or closes Herdr for real.
+//! window back, restarts Herdr, or closes it for real.
 
 use gpui::Window;
 
@@ -65,6 +65,7 @@ mod imp {
     const TRAY_ICON: u32 = 1;
     const ID_SHOW: usize = 1;
     const ID_QUIT: usize = 2;
+    const ID_RESTART: usize = 3;
 
     static STARTED: AtomicBool = AtomicBool::new(false);
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -121,10 +122,12 @@ mod imp {
             return;
         }
         let show = wide("显示 Herdr");
+        let restart = wide("重启 Herdr");
         let close = wide("关闭 Herdr");
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
             AppendMenuW(menu, MF_STRING, ID_SHOW, show.as_ptr());
+            AppendMenuW(menu, MF_STRING, ID_RESTART, restart.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, ID_QUIT, close.as_ptr());
             GetCursorPos(&mut pt);
@@ -137,6 +140,7 @@ mod imp {
             DestroyMenu(menu);
             match cmd as usize {
                 ID_SHOW => send(Request::TrayShow),
+                ID_RESTART => send(Request::TrayRestart),
                 ID_QUIT => send(Request::TrayQuit),
                 _ => {}
             }
