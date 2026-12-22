@@ -62,31 +62,25 @@ const DEFAULT_CONFIG = {
 
 const BAR_MIN_H = 30;
 const SHADOW_DY = 1;
-// Stacked outline layers fitted to the companion's blurred drop shadow (about
-// 0.3 at the edge, fading out over 18px). `d` and the padding scale with the
+// Stacked outline layers fitted to a tighter blurred drop shadow (about 0.26
+// at the edge, fading out over 12px). `d` and the padding scale with the
 // island's scale. One outline per logical pixel with small per-layer alphas:
 // coarser 2px steps produced visible concentric dark rings ("stacked
 // shadows") on light backgrounds, because each outline has a hard edge.
 const SHADOW_LAYERS = [
-  { d: 0, a: 0.02501 },
-  { d: 1, a: 0.04497 },
-  { d: 2, a: 0.04054 },
-  { d: 3, a: 0.02704 },
-  { d: 4, a: 0.01818 },
-  { d: 5, a: 0.02448 },
-  { d: 6, a: 0.03188 },
-  { d: 7, a: 0.0228 },
-  { d: 8, a: 0.01622 },
-  { d: 9, a: 0.01788 },
-  { d: 10, a: 0.0195 },
-  { d: 11, a: 0.01221 },
-  { d: 12, a: 0.00766 },
-  { d: 13, a: 0.00888 },
-  { d: 14, a: 0.01017 },
-  { d: 15, a: 0.00854 },
-  { d: 16, a: 0.00724 },
-  { d: 17, a: 0.00524 },
-  { d: 18, a: 0.00363 },
+  { d: 0, a: 0.01477 },
+  { d: 1, a: 0.05414 },
+  { d: 2, a: 0.04205 },
+  { d: 3, a: 0.02543 },
+  { d: 4, a: 0.0386 },
+  { d: 5, a: 0.02758 },
+  { d: 6, a: 0.02264 },
+  { d: 7, a: 0.02274 },
+  { d: 8, a: 0.0114 },
+  { d: 9, a: 0.01263 },
+  { d: 10, a: 0.01167 },
+  { d: 11, a: 0.00822 },
+  { d: 12, a: 0.00442 },
 ];
 
 // Settings panel (logical px; fixed so the panel does not jump when the
@@ -510,7 +504,6 @@ export default class NotchIsland extends View {
     this.loopWake = null;
     this.redrawCtx = null;
     this.redrawPending = false;
-    this.shadowAlpha = 1;
     this.k = 330;
     this.zeta = 0.7;
     this.spin = 0;
@@ -876,7 +869,6 @@ export default class NotchIsland extends View {
     this.animating = false;
     this.velW = 0;
     this.velH = 0;
-    this.shadowAlpha = 1;
     this.bodyW = this.dims.cw;
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
@@ -1042,13 +1034,11 @@ export default class NotchIsland extends View {
       this.animating = false;
       this.velW = 0;
       this.velH = 0;
-      this.shadowAlpha = 1;
       this.envW = w;
       this.envH = h;
       this.syncFrame();
       return;
     }
-    this.shadowAlpha = 0;
     if (
       Math.abs(this.bodyW - w) < 0.06 &&
       Math.abs(this.bodyH - h) < 0.06 &&
@@ -1526,7 +1516,6 @@ export default class NotchIsland extends View {
     this.noticeLayout = null;
     this.hoverEpoch++;
     this.animating = false;
-    this.shadowAlpha = 1;
     this.bodyW = this.dims.cw;
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
@@ -1560,7 +1549,6 @@ export default class NotchIsland extends View {
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
-    this.shadowAlpha = 1;
     if (this.pinned) {
       this.freePos = null;
       this.morphT = 1;
@@ -1903,7 +1891,7 @@ export default class NotchIsland extends View {
           // The frame may have landed before the window was registered.
           this.syncFrame();
         }
-        const busyNow = !this.hidden && (this.animating || this.snapAnim || this.shadowAlpha < 1);
+        const busyNow = !this.hidden && (this.animating || this.snapAnim);
         let dt = clamp((wake - last) / 1000, 0.001, 0.04);
         if (busyNow && !prevBusy) {
           // The animation just began: advance from the moment its target
@@ -1932,10 +1920,6 @@ export default class NotchIsland extends View {
             }
             if (this.animating) {
               this.stepAnim(dt);
-              dirty = true;
-            } else if (this.shadowAlpha < 1 && this.cfg.animation) {
-              // The shadow fades in over the settle, like the companion did.
-              this.shadowAlpha = Math.min(1, this.shadowAlpha + dt / 0.11);
               dirty = true;
             }
             if (this.spinning()) {
@@ -1991,7 +1975,7 @@ export default class NotchIsland extends View {
         // subtract the time this tick already spent. The requested sleep stays
         // below the 15.6 ms Windows timer tick: asking for 16 ms crosses two
         // ticks and stretches every frame to ~31 ms (a visibly choppy 30 fps).
-        const busyAfter = !this.hidden && (this.animating || this.snapAnim || this.shadowAlpha < 1);
+        const busyAfter = !this.hidden && (this.animating || this.snapAnim);
         const frameMs = this.hidden
           ? 700
           : busyAfter
@@ -2034,12 +2018,7 @@ export default class NotchIsland extends View {
   paths(w, h, pc, morph, isDetail, bx) {
     const d = this.dims;
     const s = d.s;
-    // Shadows are skipped while an animation runs (shadowAlpha is 0 then):
-    // rebuilding nine inflated outlines per frame is pure waste once they are
-    // not drawn. The flag is part of the key so a cached shadowless entry is
-    // never reused once the shadow fades back in.
-    const withShadow = this.shadowAlpha > 0.01;
-    const key = `${d.shape}|${Math.round(s * 100)}|${Math.round(d.flare * 10)}|${Math.round(d.radius * 10)}|${isDetail ? 1 : 0}|${Math.round(bx * 20)}|${Math.round(w * 20)}|${Math.round(h * 20)}|${Math.round(pc * 200)}|${Math.round(morph * 100)}|${withShadow ? 1 : 0}`;
+    const key = `${d.shape}|${Math.round(s * 100)}|${Math.round(d.flare * 10)}|${Math.round(d.radius * 10)}|${isDetail ? 1 : 0}|${Math.round(bx * 20)}|${Math.round(w * 20)}|${Math.round(h * 20)}|${Math.round(pc * 200)}|${Math.round(morph * 100)}`;
     const hit = this.shapeCache.get(key);
     if (hit) return hit;
     const sp = this.shapeParams(w, h, pc, morph, isDetail);
@@ -2051,28 +2030,29 @@ export default class NotchIsland extends View {
       rim = PathBuilder.stroke(1).add_polygon(pts, true).build();
     } catch {}
     // The companion drew a blurred, slightly lowered copy of the outline.
-    // Stack inflated copies at the fitted alphas above.
+    // Stack inflated copies at the fitted alphas above. They are built for
+    // every size, including the in-between sizes of the expand/collapse
+    // spring, so the shadow moves with the shape instead of popping in once
+    // the animation settles.
     const shadows = [];
-    if (withShadow) {
-      for (const layer of SHADOW_LAYERS) {
-        const dd = layer.d * s;
-        const spts = morphPolygon(
-          bx - dd,
-          SHADOW_DY * s - dd,
-          w + 2 * dd,
-          h + 2 * dd,
-          sp.flare + dd,
-          sp.flareH,
-          sp.radius + dd,
-          sp.roundR + dd,
-          sp.t,
-        );
-        let path = null;
-        try {
-          path = PathBuilder.fill().add_polygon(spts, true).build();
-        } catch {}
-        if (path) shadows.push({ path, a: layer.a });
-      }
+    for (const layer of SHADOW_LAYERS) {
+      const dd = layer.d * s;
+      const spts = morphPolygon(
+        bx - dd,
+        SHADOW_DY * s - dd,
+        w + 2 * dd,
+        h + 2 * dd,
+        sp.flare + dd,
+        sp.flareH,
+        sp.radius + dd,
+        sp.roundR + dd,
+        sp.t,
+      );
+      let path = null;
+      try {
+        path = PathBuilder.fill().add_polygon(spts, true).build();
+      } catch {}
+      if (path) shadows.push({ path, a: layer.a });
     }
     const out = { fill, rim, shadows };
     if (this.shapeCache.size > 200) this.shapeCache.clear();
@@ -2085,9 +2065,9 @@ export default class NotchIsland extends View {
     const margin = this.marginX();
     const pad = this.shadowPad();
     const layer = div().absolute().top(0).left(0).w(this.envW + margin * 2).h(this.envH + pad);
-    if (this.shadowAlpha > 0.01 && ps.shadows.length) {
+    if (ps.shadows.length) {
       for (const s of ps.shadows) {
-        const a = Math.round(s.a * 255 * this.shadowAlpha);
+        const a = Math.round(s.a * 255);
         if (a <= 0) continue;
         layer.child(window.paint_path(s.path, rgba(0, 0, 0, a)).absolute().top(0).left(0).size_full());
       }
