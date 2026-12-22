@@ -37,6 +37,7 @@ mod sprites;
 mod telemetry;
 mod feedback;
 mod terminal;
+mod tray;
 mod update;
 mod update_notes;
 mod vt;
@@ -235,6 +236,7 @@ fn main() {
                         });
                     }
                 }
+                tray::shutdown();
                 mods::finish_shared();
                 telemetry::quit();
                 let _ = update::apply(update::Apply::Automatic);

@@ -567,6 +567,10 @@ pub enum Request {
     Changed,
     /// From `herdr-app do` / `herdr-app status` (control.rs); answer on `reply`.
     Control { cmd: Value, reply: std::sync::mpsc::Sender<Value> },
+    /// The Windows tray icon asks for the main window to come back (tray.rs).
+    TrayShow,
+    /// The Windows tray menu's close: quit for real (tray.rs).
+    TrayQuit,
 }
 
 static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();

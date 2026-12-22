@@ -643,6 +643,8 @@ impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
         let w = Self::with_file_events(core, requests, file_events, window, cx);
+        // Windows: the notification-area icon; closing the window hides there.
+        crate::tray::start(window);
         // Windows 11: the notch bar at start (settings.json `notch`), a mod
         // window in the shipped `notch-island` mod. Not in tests, which build
         // the window through `with_file_events` to leave the desktop alone.
@@ -776,6 +778,14 @@ impl AppWindow {
         }));
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
+            // Windows: the close button hides Herdr in the notification area;
+            // terminals in hc, mods and the notch keep running. Only the tray
+            // menu's close quits.
+            #[cfg(windows)]
+            if crate::tray::hide_main(window) {
+                crate::place::save(window, cx);
+                return false;
+            }
             // macOS: the red button hides the app instead, so alerts keep ringing;
             // the Dock icon or a new launch brings it back, Cmd+Q quits.
             if cfg!(target_os = "macos") {
@@ -4980,6 +4990,12 @@ impl AppWindow {
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
             Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::TrayShow => {
+                crate::tray::show_main(window);
+                cx.activate(true);
+                window.activate_window();
+            }
+            Request::TrayQuit => cx.quit(),
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -5001,6 +5017,8 @@ impl AppWindow {
         }
         // Herdr was launched again: this window comes to the front instead.
         if cmd.get("raise").is_some() {
+            // May be hidden in the Windows tray; bring it back before focusing.
+            crate::tray::show_main(window);
             cx.activate(true);
             window.activate_window();
             return json!({ "ok": true });
