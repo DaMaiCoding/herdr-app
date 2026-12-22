@@ -261,6 +261,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("placement", Value::Null),
+        ("cursor", json!({ "ok": false, "x": 0, "y": 0, "left": false })),
         ("windows", json!([])),
         ("theme", json!({ "background": "#111827", "foreground": "#f8fafc" })),
         ("themes", json!([{ "name": "graphite", "light": false, "colors": { "background": "#111827" } }])),
