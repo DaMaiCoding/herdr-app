@@ -473,6 +473,7 @@ export default class NotchIsland extends View {
     this.fresh = true;
     this.outsideArmed = false;
     this.outsideDown = false;
+    this.hoverToggle = null;
     this.notifySeen = new Set();
     this.notifyPolling = false;
     this.nextNotifyPoll = 0;
@@ -1311,6 +1312,7 @@ export default class NotchIsland extends View {
     this.settingsTab = 0;
     this.outsideArmed = false;
     this.outsideDown = false;
+    this.hoverToggle = null;
     this.settingsDrag = null;
     this.sliderDrag = null;
     this.expanded = false;
@@ -1345,6 +1347,7 @@ export default class NotchIsland extends View {
     this.sliderDrag = null;
     this.outsideArmed = false;
     this.outsideDown = false;
+    this.hoverToggle = null;
     this.expanded = false;
     this.bodyW = this.dims.cw;
     this.bodyH = this.dims.ch;
@@ -2455,8 +2458,17 @@ export default class NotchIsland extends View {
   }
 
   settingsToggleRow(c, rowX, rowY, rowW, title, desc, on, onToggle) {
+    const id = `toggle-${title}`;
+    const hovered = this.hoverToggle === id;
+    const light = ["light", "cream", "glass-light"].includes(this.cfg.theme);
+    // Same colours and geometry as the companion's draw_settings_row_toggle:
+    // a 34x20 track with a 14px knob inset 3px, centred vertically, with the
+    // hover tint on the whole row.
+    const hoverOff = light ? "#B4BBC7" : "#64646A";
+    const trackCol = on ? (hovered ? "#38C766" : c.switchOn) : hovered ? hoverOff : c.switchOff;
+    const knobX = on ? 24 : 10; // knob centre inside the 34px track
     const row = div()
-      .id(`toggle-${title}`)
+      .id(id)
       .absolute()
       .left(rowX)
       .top(rowY)
@@ -2467,6 +2479,17 @@ export default class NotchIsland extends View {
       .on_click((_e, cx) => {
         cx.stop_propagation();
         onToggle(cx);
+      })
+      .on_hover((h, cx) => {
+        if (h) {
+          if (this.hoverToggle !== id) {
+            this.hoverToggle = id;
+            cx.notify();
+          }
+        } else if (this.hoverToggle === id) {
+          this.hoverToggle = null;
+          cx.notify();
+        }
       });
     row.child(
       div().absolute().left(0).top(8).text_size(13.5).text_color(c.fg).child(title),
@@ -2481,13 +2504,21 @@ export default class NotchIsland extends View {
       .w(34)
       .h(20)
       .rounded(10)
-      .bg(on ? c.switchOn : c.switchOff);
+      .bg(trackCol);
     track.child(
       div()
         .absolute()
-        .left(on ? 24 : 10)
-        .top(10)
-        .ml(-7)
+        .left(knobX - 7.6)
+        .top(2.9)
+        .size(15.2)
+        .rounded(7.6)
+        .bg("#0000002E"),
+    );
+    track.child(
+      div()
+        .absolute()
+        .left(knobX - 7)
+        .top(3)
         .size(14)
         .rounded(7)
         .bg(c.knob),
