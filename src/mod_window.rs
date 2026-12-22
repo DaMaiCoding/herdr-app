@@ -228,6 +228,10 @@ pub struct FrameChange {
     pub y: Option<f32>,
     pub width: Option<f32>,
     pub height: Option<f32>,
+    /// Switch between the top-center anchor ("notch") and a free position
+    /// ("free"): a drag lifts a notch off the screen edge by switching to
+    /// "free" with an explicit x/y, and pinning puts it back on "notch".
+    pub placement: Option<Placement>,
 }
 
 pub fn parse_frame_change(v: &Value) -> FrameChange {
@@ -236,12 +240,21 @@ pub fn parse_frame_change(v: &Value) -> FrameChange {
         y: number(v.get("y")).map(|n| n.clamp(-MAX_OFFSET, MAX_OFFSET)),
         width: number(v.get("width")).map(|n| n.clamp(MIN_SIZE, MAX_SIZE)),
         height: number(v.get("height")).map(|n| n.clamp(MIN_SIZE, MAX_SIZE)),
+        placement: match v.get("placement").and_then(Value::as_str) {
+            Some("notch") => Some(Placement::Notch),
+            Some("free") => Some(Placement::Free),
+            _ => None,
+        },
     }
 }
 
-/// The frame after applying `change`. In "notch" placement `x` stays centered
-/// (a passed `x` is ignored); every other field is replaced when given.
+/// The frame after applying `change`. The placement after the change decides
+/// how x is resolved: in "notch" placement `x` stays centered (a passed `x`
+/// is ignored), in "free" placement it is kept (the current x when not given,
+/// so lifting a notch keeps its place until the next move). Every other field
+/// is replaced when given.
 pub fn moved(placement: Placement, screen: &Screen, from: Frame, change: &FrameChange) -> Frame {
+    let placement = change.placement.unwrap_or(placement);
     let width = change.width.unwrap_or(from.width);
     let height = change.height.unwrap_or(from.height);
     let x = match placement {
@@ -445,6 +458,22 @@ mod tests {
         assert_eq!(spec.frame_on(&s), Frame { x: 12.0, y: 20.0, width: 100.0, height: 50.0 });
         let moved = moved(spec.placement, &s, spec.frame_on(&s), &parse_frame_change(&json!({ "x": 30 })));
         assert_eq!(moved, Frame { x: 30.0, y: 20.0, width: 100.0, height: 50.0 });
+    }
+
+    #[test]
+    fn frame_change_can_lift_a_notch_and_dock_it_again() {
+        let spec = parse_spec(&json!({ "mod": "island", "width": 200, "height": 30 })).unwrap();
+        let s = screen(1000.0);
+        let docked = spec.frame_on(&s);
+        assert_eq!(docked.x, 400.0);
+        // Lifting keeps the place when x is not given, and honors an explicit one.
+        let lifted = moved(spec.placement, &s, docked, &parse_frame_change(&json!({ "placement": "free", "y": 40 })));
+        assert_eq!(lifted, Frame { x: 400.0, y: 40.0, width: 200.0, height: 30.0 });
+        let dragged = moved(Placement::Free, &s, lifted, &parse_frame_change(&json!({ "x": 120, "y": 50 })));
+        assert_eq!(dragged, Frame { x: 120.0, y: 50.0, width: 200.0, height: 30.0 });
+        // Docking again recenters on the screen and keeps width/height.
+        let redocked = moved(Placement::Free, &s, dragged, &parse_frame_change(&json!({ "placement": "notch", "y": 0 })));
+        assert_eq!(redocked, Frame { x: 400.0, y: 0.0, width: 200.0, height: 30.0 });
     }
 
     #[test]

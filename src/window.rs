@@ -4877,11 +4877,14 @@ impl AppWindow {
             tracing::debug!("setWindowFrame: no mod window {id}");
             return;
         };
-        let moved = crate::mod_window::moved(entry.spec.placement, &entry.screen, entry.frame, &change);
-        if moved == entry.frame {
+        let previous = entry.spec.placement;
+        let placement = change.placement.unwrap_or(previous);
+        let moved = crate::mod_window::moved(previous, &entry.screen, entry.frame, &change);
+        if moved == entry.frame && placement == previous {
             return;
         }
         entry.frame = moved;
+        entry.spec.placement = placement;
         let screen = entry.screen;
         let (always_on_top, no_activate) = (entry.spec.always_on_top, entry.spec.no_activate);
         let handle = entry.handle;

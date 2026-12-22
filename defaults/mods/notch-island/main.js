@@ -6,7 +6,13 @@
 // agent has a golden ring after its icon. Hovering it expands a panel listing
 // every session (name - space, state); clicking a session brings Herdr
 // forward and focuses it, clicking anywhere else only brings Herdr forward.
-// A session that starts waiting for you or finishes raises a pill notice.
+// A session that starts waiting for you or finishes raises a pill notice:
+// click it once for the full detail card, click it again to open Herdr.
+//
+// The settings gear opens the appearance/behaviour/interaction panel (JSON
+// config at ~/.config/herdr-app/data/notch-island/config.json, hot-reloaded).
+// The pin button fixes the island to the top; unpinned, the island can be
+// dragged around and snaps back when dropped near the top edge.
 //
 // Shape, colours and sizes follow the xiaotang-daozai-style notch:
 // `morphPolygon` is the notch outline (square top with flared shoulders,
@@ -19,26 +25,44 @@
 
 import { View, div, svg, image, PathBuilder, Background } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, props, windows, openWindow, setWindowFrame, exec, theme } from "herdr";
+import { readFile, writeFile, mkdir } from "fs/promises";
+import { agents, props, windows, openWindow, setWindowFrame, exec, theme, appHome, playSound, writeTextFile } from "herdr";
 
-// ---- geometry (logical pixels; the old notch's scale 100) -------------------
+// ---- defaults (the companion's config.json, at its scale 100) ---------------
 const MOD = "notch-island";
-const COLLAPSED_W = 163;
-const COLLAPSED_H = 30;
-const EXPANDED_W = 419;
-const BAR_H = 30;
-const MAX_AGENTS = 8;
-const TOP_GAP = 6;
-// Room left and right of the island for the flared shoulders (and a soft
-// edge). The window is wider than the island; the island sits centred.
-const MARGIN_X = 20;
-// Room below the island for the soft drop shadow, as the companion's canvas
-// had (a blurred, slightly lowered copy of the outline). Stacked layers of
-// the outline inflated by `d` and drawn at alpha `a`, picked so the darkness
-// under the bottom edge matches the companion's blur (about 0.3 at the edge,
-// fading out over 19px).
-const SHADOW_PAD = 20;
+const DEFAULT_CONFIG = {
+  shape: "notch",
+  always_show: true,
+  scale: 100,
+  collapsed: { width: 163, height: 30 },
+  expanded: { width: 419, height: 140 },
+  notice: { width: 334, height: 44 },
+  minimal: { width: 44, height: 4.5 },
+  flare: 17.6,
+  flare_height: 16,
+  radius: 33,
+  pill_gap: 6,
+  show_icons: true,
+  max_icons: 3,
+  max_agents: 8,
+  theme: "glass-dark",
+  background: null,
+  foreground: null,
+  opacity: 1.0,
+  notification_seconds: 5.0,
+  sound: true,
+  sound_choice: "auto",
+  sound_volume: 0.7,
+  hover_delay_ms: 200,
+  leave_delay_ms: 120,
+  animation: true,
+};
+
+const BAR_MIN_H = 30;
 const SHADOW_DY = 1;
+// Stacked outline layers fitted to the companion's blurred drop shadow (about
+// 0.3 at the edge, fading out over 19px). `d` and the padding scale with the
+// island's scale.
 const SHADOW_LAYERS = [
   { d: 0, a: 0.0476 },
   { d: 2, a: 0.0766 },
@@ -52,17 +76,27 @@ const SHADOW_LAYERS = [
   { d: 18, a: 0.006 },
 ];
 
-// ---- palette (the old glass-dark theme) ------------------------------------
-const P = {
-  bg: "#161618E6",
-  top: "#242426E6",
-  fg: "#F4F4F6",
-  dim: "#9A9AA2",
-  rim: "#FFFFFF26",
-  rowHover: "#FFFFFF12",
-  buttonHover: "#FFFFFF1A",
-  pin: "#E5C07B",
-};
+// Settings panel (logical px; fixed so the panel does not jump when the
+// island's own scale changes).
+const SW = 700;
+const SH = 560;
+const SIDEBAR_W = 176;
+
+// Notice detail card constants (companion's ND_*).
+const ND_PAD_X = 14;
+const ND_PAD_TOP = 11;
+const ND_PAD_BOTTOM = 11;
+const ND_ICON = 22;
+const ND_ICON_GAP = 10;
+const ND_TITLE_EXTRA = 1.5;
+const ND_BODY_EXTRA = 1.5;
+const ND_GAP_BODY = 3;
+const ND_GAP_FOOTER = 8;
+const ND_FOOTER_H = 16;
+const ND_DOT_R = 3.5;
+const ND_TITLE_LH = 1.32;
+const ND_BODY_LH = 1.36;
+
 const STATUS = {
   blocked: { label: "等你", color: "#F23046" },
   working: { label: "工作中", color: "#E5C07B" },
@@ -70,13 +104,35 @@ const STATUS = {
   idle: { label: "空闲", color: "#8E8E99" },
 };
 const LEVEL = {
-  error: { badge: "#FF4A55", glyph: "!" },
-  attention: { badge: "#F5A524", glyph: "!" },
-  warning: { badge: "#F5A524", glyph: "!" },
-  success: { badge: "#30D158", glyph: "✓" },
-  info: { badge: "#4AA8FF", glyph: "i" },
+  error: { badge: "#FF4A55", glyph: "!", label: "出错了" },
+  attention: { badge: "#F5A524", glyph: "!", label: "需要你处理" },
+  warning: { badge: "#F5A524", glyph: "!", label: "注意" },
+  success: { badge: "#30D158", glyph: "✓", label: "已完成" },
+  info: { badge: "#4AA8FF", glyph: "i", label: "提示" },
 };
-const NOTICE_W = 334 * (30 / 44) * 0.8 + 36; // 218.2: icon area + pill
+
+const SETTINGS_DARK = {
+  bg: "#19191B", top: "#1B1B1E", sidebar: "#1D1D20", line: "#2A2A2D", card: "#232326",
+  fg: "#FFFFFF", muted: "#AFAFB5", hint: "#9A9AA2", divider: "#FFFFFF12",
+  segBg: "#1C1C1E", segSel: "#48484C", segFg: "#FFFFFF", segMuted: "#C8C8CC",
+  control: "#303033", controlHover: "#414147", controlFg: "#FFFFFF",
+  field: "#1D1D20", switchOn: "#30B85C", switchOff: "#525257",
+  navSel: "#2B2B2E", navHover: "#232327", navFg: "#DCDCE0",
+  label: "#96969C", hoverOverlay: "#FFFFFF10",
+  tileDim: "#94949C", tileAccent: "#2E9BF0", tileViolet: "#7E6DF2", tileJson: "#4E4E58",
+  accent: "#2FB35F", accentHover: "#3AC96B", knob: "#FFFFFF",
+};
+const SETTINGS_LIGHT = {
+  bg: "#F2F3F6", top: "#F3F4F7", sidebar: "#E9ECF1", line: "#D5D9E1", card: "#FFFFFF",
+  fg: "#1E2229", muted: "#5E6675", hint: "#737B89", divider: "#00000012",
+  segBg: "#E2E6EC", segSel: "#FFFFFF", segFg: "#1E2229", segMuted: "#5B6472",
+  control: "#DDE1E8", controlHover: "#CDD3DD", controlFg: "#1E2229",
+  field: "#EEF0F4", switchOn: "#30B85C", switchOff: "#C1C7D0",
+  navSel: "#D5DCE8", navHover: "#DFE4EC", navFg: "#3A414C",
+  label: "#6B7280", hoverOverlay: "#0000000E",
+  tileDim: "#8A8E96", tileAccent: "#3B9BF0", tileViolet: "#8B7BF2", tileJson: "#A2A8B4",
+  accent: "#2FA85C", accentHover: "#37BC68", knob: "#FFFFFF",
+};
 
 const PI = Math.PI;
 const TAU = PI * 2;
@@ -88,9 +144,38 @@ const smoothstep = (a, b, x) => {
   return t * t * (3 - 2 * t);
 };
 const mix8 = (a, b, t) => Math.round(a + (b - a) * t);
+const num = (v, d) => (typeof v === "number" && Number.isFinite(v) ? v : d);
+const bool = (v, d) => (typeof v === "boolean" ? v : d);
 function rgba(r, g, b, a) {
   const h = (n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, "0");
   return `#${h(r)}${h(g)}${h(b)}${h(a)}`;
+}
+function stripBom(text) {
+  return text && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+// The companion stored colours as #RRGGBB or #AARRGGBB (alpha first); GPUI
+// wants #RRGGBB or #RRGGBBAA. Parse to channels so themes can blend.
+function parseHex(value) {
+  if (typeof value !== "string") return null;
+  let t = value.trim();
+  if (t.startsWith("#")) t = t.slice(1);
+  if (t.length === 6 && /^[0-9a-fA-F]{6}$/.test(t)) {
+    return { r: parseInt(t.slice(0, 2), 16), g: parseInt(t.slice(2, 4), 16), b: parseInt(t.slice(4, 6), 16), a: 255 };
+  }
+  if (t.length === 8 && /^[0-9a-fA-F]{8}$/.test(t)) {
+    return { r: parseInt(t.slice(2, 4), 16), g: parseInt(t.slice(4, 6), 16), b: parseInt(t.slice(6, 8), 16), a: parseInt(t.slice(0, 2), 16) };
+  }
+  return null;
+}
+const hexCss = (c) => `#${[c.r, c.g, c.b, c.a].map((n) => clamp(Math.round(n), 0, 255).toString(16).padStart(2, "0")).join("")}`;
+function blend(a, b, t) {
+  return {
+    r: Math.round(a.r + (b.r - a.r) * t),
+    g: Math.round(a.g + (b.g - a.g) * t),
+    b: Math.round(a.b + (b.b - a.b) * t),
+    a: Math.round(a.a + (b.a - a.a) * t),
+  };
 }
 
 function formatApp(app) {
@@ -139,20 +224,186 @@ function iconInfo(a) {
   return { path, tint: !!p.tint, color, tile: color };
 }
 
-function expandedHeight(count) {
-  const rows = Math.max(1, Math.min(count, MAX_AGENTS));
-  const extra = count > MAX_AGENTS ? 18 : 0;
-  return BAR_H + 2 + rows * 27 + extra + 26;
+// ---- config ----------------------------------------------------------------
+function normalizeConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const d = DEFAULT_CONFIG;
+  const size = (key, minW, minH) => {
+    const v = src[key] && typeof src[key] === "object" ? src[key] : {};
+    return {
+      width: clamp(num(v.width, d[key].width), minW, 4000),
+      height: clamp(num(v.height, d[key].height), minH, 2000),
+    };
+  };
+  const shape = ["notch", "pill", "minimal"].includes(src.shape) ? src.shape : d.shape;
+  const themeName = ["dark", "light", "cream", "glass-dark", "glass-light"].includes(src.theme) ? src.theme : d.theme;
+  const choice = ["auto", "glass", "ping", "sosumi", "basso", "pop", "asterisk", "exclamation", "question", "hand"].includes(src.sound_choice)
+    ? src.sound_choice
+    : d.sound_choice;
+  const colour = (key) => {
+    const v = src[key];
+    if (typeof v !== "string") return null;
+    const t = v.trim();
+    return parseHex(t) ? t : null;
+  };
+  return {
+    shape,
+    always_show: bool(src.always_show, d.always_show),
+    scale: clamp(num(src.scale, d.scale), 50, 200),
+    collapsed: size("collapsed", 40, 12),
+    expanded: size("expanded", 120, 60),
+    notice: size("notice", 100, 18),
+    minimal: size("minimal", 12, 2),
+    flare: clamp(num(src.flare, d.flare), 0, 60),
+    flare_height: clamp(num(src.flare_height, d.flare_height), 0, 60),
+    radius: clamp(num(src.radius, d.radius), 0, 90),
+    pill_gap: clamp(num(src.pill_gap, d.pill_gap), 0, 40),
+    show_icons: bool(src.show_icons, d.show_icons),
+    max_icons: Math.round(clamp(num(src.max_icons, d.max_icons), 0, 10)),
+    max_agents: Math.round(clamp(num(src.max_agents, d.max_agents), 1, 20)),
+    theme: themeName,
+    background: colour("background"),
+    foreground: colour("foreground"),
+    opacity: clamp(num(src.opacity, d.opacity), 0.2, 1),
+    notification_seconds: clamp(num(src.notification_seconds, d.notification_seconds), 1, 60),
+    sound: bool(src.sound, d.sound),
+    sound_choice: choice,
+    sound_volume: clamp(num(src.sound_volume, d.sound_volume), 0.1, 1),
+    hover_delay_ms: clamp(num(src.hover_delay_ms, d.hover_delay_ms), 0, 1000),
+    leave_delay_ms: clamp(num(src.leave_delay_ms, d.leave_delay_ms), 0, 1000),
+    animation: bool(src.animation, d.animation),
+  };
 }
 
+function deriveDims(cfg) {
+  let s = cfg.scale / 100;
+  if (!Number.isFinite(s)) s = 1;
+  s = clamp(s, 0.5, 2);
+  const shape = cfg.shape;
+  const cw = (shape === "minimal" ? cfg.minimal.width : cfg.collapsed.width) * s;
+  const ch = (shape === "minimal" ? cfg.minimal.height : cfg.collapsed.height) * s;
+  let nw;
+  let nh;
+  if (shape === "notch") {
+    nh = Math.min(cfg.notice.height, cfg.collapsed.height) * s;
+    const ratio = cfg.notice.height > 0 ? clamp(nh / (cfg.notice.height * s), 0, 1) : 1;
+    nw = cfg.notice.width * s * ratio * 0.8;
+  } else {
+    nw = cfg.notice.width * s;
+    nh = cfg.notice.height * s;
+  }
+  return {
+    s,
+    shape,
+    cw,
+    ch,
+    ew: cfg.expanded.width * s,
+    nw,
+    nh,
+    flare: cfg.flare * s,
+    flareH: cfg.flare_height * s,
+    radius: cfg.radius * s,
+    gap: cfg.pill_gap * s,
+    barH: cfg.collapsed.height * s,
+  };
+}
+
+const THEME_BASE = {
+  dark: { bg: "#0A0A0C", fg: "#F4F4F6", dim: "#8E8E99", sub: "#9A9AA2", rim: "#1FFFFFFF", chip: "#28282B", chipFg: "#E8E8EC", hover: "#FFFFFF14", button: "#FFFFFF1C" },
+  light: { bg: "#F7F7FA", fg: "#1C1C1E", dim: "#75757E", sub: "#9A9AA2", rim: "#14000000", chip: "#E7E7EB", chipFg: "#3A3A40", hover: "#0000000F", button: "#00000014" },
+  cream: { bg: "#F4EEE3", fg: "#2C241B", dim: "#8A7E6E", sub: "#A2947F", rim: "#1A5A4A35", chip: "#E8DFCF", chipFg: "#4A3F30", hover: "#0000000F", button: "#00000012" },
+  "glass-dark": { bg: "#E6161618", fg: "#F4F4F6", dim: "#9A9AA2", sub: "#B4B4BC", rim: "#26FFFFFF", chip: "#33FFFFFF", chipFg: "#FFFFFF", hover: "#FFFFFF12", button: "#FFFFFF1A" },
+  "glass-light": { bg: "#E6F7F7FA", fg: "#1C1C1E", dim: "#6E6E76", sub: "#8E8E96", rim: "#1F000000", chip: "#22000000", chipFg: "#1C1C1E", hover: "#00000010", button: "#00000014" },
+};
+
+function derivePalette(cfg) {
+  const base = THEME_BASE[cfg.theme] ?? THEME_BASE.dark;
+  let bg = parseHex(base.bg) ?? { r: 0, g: 0, b: 0, a: 255 };
+  let fg = base.fg;
+  if (cfg.background) {
+    const c = parseHex(cfg.background);
+    if (c) bg = c;
+  }
+  if (cfg.foreground) fg = cfg.foreground;
+  const lightish = cfg.theme === "light" || cfg.theme === "cream";
+  const top = blend(bg, { r: 255, g: 255, b: 255, a: 255 }, lightish ? 0.45 : 0.06);
+  return {
+    bg: hexCss(bg),
+    top: hexCss(top),
+    fg,
+    dim: base.dim,
+    sub: base.sub,
+    rim: base.rim,
+    chip: base.chip,
+    chipFg: base.chipFg,
+    rowHover: base.hover,
+    buttonHover: base.button,
+    pin: "#E5C07B",
+  };
+}
+
+// ---- text measuring for the notice detail card -----------------------------
+function charWidth(ch, size, bold) {
+  const cp = ch.codePointAt(0) ?? 0;
+  if (cp >= 0x2e80) return size;
+  if (ch === " " || ch === "\t") return size * 0.3;
+  if (ch >= "A" && ch <= "Z") return size * (bold ? 0.7 : 0.64);
+  if (ch >= "0" && ch <= "9") return size * (bold ? 0.62 : 0.58);
+  if ("il.,:;'|!()[]".includes(ch)) return size * 0.32;
+  return size * (bold ? 0.58 : 0.54);
+}
+function textWidth(text, size, bold) {
+  let w = 0;
+  for (const ch of Array.from(String(text))) w += charWidth(ch, size, bold);
+  return w;
+}
+// Break text to fit maxW: CJK per character, Latin preferably at spaces.
+function wrapNoticeText(text, size, bold, maxW) {
+  const out = [];
+  for (const para of String(text).split("\n")) {
+    let cur = "";
+    let curW = 0;
+    let lastSpace = -1;
+    for (const ch of Array.from(para)) {
+      const cw = charWidth(ch, size, bold);
+      if (curW + cw > maxW && cur.length > 0) {
+        if (lastSpace > 0 && lastSpace < cur.length) {
+          const head = cur.slice(0, lastSpace).trimEnd();
+          const tail = cur.slice(lastSpace);
+          out.push(head);
+          cur = tail;
+          curW = textWidth(cur, size, bold);
+          if (curW + cw > maxW && cur.length > 0) {
+            out.push(cur);
+            cur = "";
+            curW = 0;
+          }
+        } else {
+          out.push(cur);
+          cur = "";
+          curW = 0;
+        }
+        lastSpace = -1;
+      }
+      if (ch === " " && curW > 0) lastSpace = cur.length + 1;
+      cur += ch;
+      curW += cw;
+    }
+    out.push(cur.trimEnd());
+  }
+  if (out.length === 0) out.push("");
+  return out;
+}
+
+// ---- geometry --------------------------------------------------------------
 // The island outline: a rectangle with flared shoulders at the top and a
-// rounded bottom. At t = 1 it is the docked notch; t = 0 is a plain pill of
+// rounded bottom. At t = 1 it is the docked notch; t = 0 is a rounded rect of
 // `roundRadius`.
 function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t) {
   t = clamp(t, 0, 1);
-  const pillR = clamp(roundRadius, 0, Math.min(h * 0.5, w * 0.5));
-  const botR = pillR + (notchRadius - pillR) * t;
-  const topR = pillR * (1 - t);
+  const baseR = clamp(roundRadius, 0, Math.min(h * 0.5, w * 0.5));
+  const botR = baseR + (notchRadius - baseR) * t;
+  const topR = baseR * (1 - t);
   const wingMax = flare * t;
   const fh = Math.min(flareH * t, h * 0.5);
   const rows = [];
@@ -180,20 +431,6 @@ function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t) {
   return pts;
 }
 
-// The shape parameters at an expansion progress `pc` (0 = collapsed notch,
-// 1 = expanded panel). `t` blends to a floating pill when `t` < 1.
-function shapeParams(w, h, pc, t) {
-  const pillR = Math.min(h * 0.5, w * 0.5);
-  const flare = 5 + (17.6 - 5) * pc;
-  const flareH = 8 + (16 - 8) * pc;
-  const limit = 33 * Math.min(w / EXPANDED_W, 1);
-  const notchR = 12.5 + (limit - 12.5) * pc;
-  const radius = pillR + (notchR - pillR) * t;
-  const want = Math.min(16, pillR);
-  const roundR = pillR + (want - pillR) * Math.max(0, pc);
-  return { flare, flareH, radius, roundR };
-}
-
 function spring(pos, vel, target, k, zeta, dt) {
   const damp = 2 * zeta * Math.sqrt(k);
   const acc0 = -k * (pos - target) - damp * vel;
@@ -205,23 +442,23 @@ function spring(pos, vel, target, k, zeta, dt) {
   return [p2, v2, false];
 }
 
-// "N" roughly, for the +N count: the real width only decides whether an icon
-// still fits, so a close estimate is enough.
+// "N" roughly, for the +N count.
 const plusWidth = (text) => text.length * 5.6;
 
 export default class NotchIsland extends View {
   init(p, cx) {
     // A mod window's copy gets its props through props(), not init().
     this.winId = p?.window ?? props()?.window ?? null;
+    this.screenData = p?.screen ?? props()?.screen ?? null;
     this.expanded = false;
     this.hovered = false;
     this.hoverEpoch = 0;
     this.pinned = true;
     this.hoverBtn = null;
-    this.bodyW = COLLAPSED_W;
-    this.bodyH = COLLAPSED_H;
-    this.targetW = COLLAPSED_W;
-    this.targetH = COLLAPSED_H;
+    this.bodyW = 163;
+    this.bodyH = 30;
+    this.targetW = 163;
+    this.targetH = 30;
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
@@ -230,50 +467,313 @@ export default class NotchIsland extends View {
     this.zeta = 0.7;
     this.spin = 0;
     this.notice = null;
+    this.noticeDetail = false;
+    this.noticeLayout = null;
     this.noticeDeadline = 0;
     this.queue = [];
     this.statusMap = null;
     this.sorted = [];
     this.shapeCache = new Map();
 
+    // Config and frame state.
+    this.cfg = normalizeConfig({});
+    this.dims = deriveDims(this.cfg);
+    this.pal = derivePalette(this.cfg);
+    this.bodyW = this.dims.cw;
+    this.bodyH = this.dims.ch;
+    this.targetW = this.dims.cw;
+    this.targetH = this.dims.ch;
+    const home = appHome();
+    this.cfgDir = `${home}/data/notch-island`;
+    this.cfgPath = `${this.cfgDir}/config.json`;
+    this.legacyCfgPath = `${home}/data/herdr-notch/config.json`;
+    this.cfgRaw = null;
+    this.lastSaveAt = 0;
+    this.saveDue = 0;
+
+    // Dragging / pinning.
+    this.freePos = null; // { cx, top } island centre x and shape top, screen logical px
+    this.morphT = 1;
+    this.press = null;
+    this.dragging = false;
+    this.snapAnim = null;
+    this.suppressClickUntil = 0;
+    this.frameX = 0;
+    this.frameY = 0;
+    this.frameW = 0;
+    this.frameH = 0;
+
+    // Settings panel.
+    this.settingsOpen = false;
+    this.settingsTab = 0;
+    this.settingsX = 0;
+    this.settingsY = 0;
+    this.settingsDrag = null;
+    this.sliderDrag = null;
+
     if (!this.winId) {
       // A copy in a layout opens the island window once if nothing else has.
       if (!(windows() ?? []).some((w) => w.mod === MOD)) this.open();
       return;
     }
-    // The window Herdr opened is sized for the old spec: settle it on the
-    // notch's own canvas (margins for the shoulders, top at the screen edge).
+    this.loadConfig(cx);
+    this.watchConfig(cx);
     this.syncFrame();
     this.loop(cx);
   }
 
   open() {
-    return openWindow({ mod: MOD, width: COLLAPSED_W + MARGIN_X * 2, height: COLLAPSED_H, y: 0, noActivate: true });
+    return openWindow({
+      mod: MOD,
+      width: this.dims.cw + this.marginX() * 2,
+      height: this.dims.ch,
+      y: 0,
+      noActivate: true,
+    });
+  }
+
+  screen() {
+    const s = this.screenData ?? null;
+    if (s && Number.isFinite(s.width) && Number.isFinite(s.height)) return s;
+    return { width: 1920, height: 1080, scale: 1, workArea: { x: 0, y: 0, width: 1920, height: 1080 } };
+  }
+
+  marginX() {
+    return 20 * this.dims.s;
+  }
+  shadowPad() {
+    return 20 * this.dims.s;
+  }
+  dockThreshold() {
+    return this.dims.gap + 26 * this.dims.s;
+  }
+  islandTop() {
+    if (this.freePos) return this.freePos.top;
+    return this.notice ? this.dims.gap : 0;
+  }
+
+  // ---- config I/O -----------------------------------------------------------
+  async loadConfig(cx) {
+    try {
+      let raw = null;
+      try {
+        raw = await readFile(this.cfgPath, "utf8");
+      } catch {}
+      if (raw != null && raw.trim() !== "") {
+        this.cfgRaw = raw;
+        this.applyLoadedConfig(raw);
+        return;
+      }
+      let legacy = null;
+      try {
+        legacy = await readFile(this.legacyCfgPath, "utf8");
+      } catch {}
+      if (legacy != null && legacy.trim() !== "") {
+        // First run beside the old companion: import its config (a copy stays
+        // there untouched until settings are saved, which writes the new file).
+        this.cfgRaw = null;
+        this.applyLoadedConfig(legacy);
+      } else {
+        this.cfgRaw = null;
+      }
+    } catch (e) {
+      console.warn?.("notch-island: cannot read config:", e?.message ?? e);
+    }
+  }
+
+  applyLoadedConfig(raw) {
+    let obj;
+    try {
+      obj = JSON.parse(stripBom(raw));
+    } catch (e) {
+      console.warn?.("notch-island: config.json is not valid JSON:", e?.message ?? e);
+      return false;
+    }
+    const next = normalizeConfig(obj);
+    const changed = JSON.stringify(next) !== JSON.stringify(this.cfg);
+    this.cfg = next;
+    this.dims = deriveDims(next);
+    this.pal = derivePalette(next);
+    this.shapeCache.clear();
+    if (changed) this.onConfigChanged();
+    return true;
+  }
+
+  onConfigChanged() {
+    if (this.settingsOpen) return;
+    // Keep the island's size in step with the new shape/scale/theme.
+    if (this.notice) {
+      if (this.noticeDetail) this.noticeLayout = this.buildNoticeDetail(this.notice);
+      this.applyTarget(320, 0.78);
+    } else if (this.expanded) {
+      this.applyTarget(330, 0.7);
+    } else if (Math.abs(this.bodyW - this.dims.cw) > 0.05 || Math.abs(this.bodyH - this.dims.ch) > 0.05) {
+      this.applyTarget(340, 0.88);
+    } else {
+      this.syncFrame();
+    }
+  }
+
+  scheduleSave(delay = 150) {
+    if (!this.winId) return;
+    this.saveDue = Date.now() + delay;
+  }
+
+  async saveConfig() {
+    if (!this.winId) return;
+    this.saveDue = 0;
+    const text = JSON.stringify(this.cfg, null, 2) + "\n";
+    if (text === this.cfgRaw) return;
+    const expected = this.cfgRaw;
+    this.lastSaveAt = Date.now();
+    // Optimistically remember what we are writing so the watcher ignores our
+    // own save and a stale external edit is noticed on the next poll.
+    this.cfgRaw = text;
+    try {
+      try {
+        await mkdir(this.cfgDir, { recursive: true });
+      } catch {}
+      if (expected != null) {
+        try {
+          await writeFile(`${this.cfgPath}.bak`, expected, "utf8");
+        } catch {}
+      }
+      try {
+        await writeTextFile(this.cfgPath, text, expected);
+      } catch (e) {
+        // A stale snapshot (the file was edited outside while the panel was
+        // open): keep the panel's value on screen, but let the next watcher
+        // poll bring us back in step with the disk.
+        console.warn?.("notch-island: config save rejected:", e?.message ?? e);
+        this.cfgRaw = expected;
+        if (expected == null) {
+          // The first save creates the file; retry once without the stale check.
+          try {
+            await writeTextFile(this.cfgPath, text, null);
+            this.cfgRaw = text;
+          } catch {}
+        }
+      }
+    } catch (e) {
+      console.warn?.("notch-island: cannot save config:", e?.message ?? e);
+    }
+  }
+
+  watchConfig(cx) {
+    cx.spawn(async (c) => {
+      for (;;) {
+        try {
+          await c.sleep(800);
+        } catch {
+          break;
+        }
+        if (!this.winId) break;
+        if (Date.now() - this.lastSaveAt < 900) continue;
+        let raw = null;
+        try {
+          raw = await readFile(this.cfgPath, "utf8");
+        } catch {
+          continue;
+        }
+        if (raw == null || raw === this.cfgRaw) continue;
+        this.cfgRaw = raw;
+        if (this.applyLoadedConfig(raw)) {
+          try {
+            c.notify();
+          } catch {
+            break;
+          }
+        }
+      }
+    });
   }
 
   // ---- window frame --------------------------------------------------------
   syncFrame() {
     if (!this.winId) return;
+    if (this.settingsOpen) {
+      this.frameX = this.settingsX;
+      this.frameY = this.settingsY;
+      this.frameW = SW;
+      this.frameH = SH;
+      setWindowFrame(this.winId, {
+        placement: "free",
+        x: Math.round(this.settingsX * 100) / 100,
+        y: Math.round(this.settingsY * 100) / 100,
+        width: SW,
+        height: SH,
+      });
+      return;
+    }
+    const margin = this.marginX();
+    const pad = this.shadowPad();
+    const w = this.bodyW + margin * 2;
+    const h = this.bodyH + pad;
+    this.frameW = w;
+    this.frameH = h;
+    if (this.freePos) {
+      const fx = this.freePos.cx - (this.bodyW / 2 + margin);
+      const fy = this.freePos.top;
+      this.frameX = fx;
+      this.frameY = fy;
+      setWindowFrame(this.winId, {
+        placement: "free",
+        x: Math.round(fx * 100) / 100,
+        y: Math.round(fy * 100) / 100,
+        width: Math.round(w * 100) / 100,
+        height: Math.round(h * 100) / 100,
+      });
+      return;
+    }
+    const scr = this.screen();
+    const fx = (scr.width - w) / 2;
+    const fy = this.notice ? this.dims.gap : 0;
+    this.frameX = fx;
+    this.frameY = fy;
     setWindowFrame(this.winId, {
-      y: this.notice ? TOP_GAP : 0,
-      width: this.bodyW + MARGIN_X * 2,
-      height: this.bodyH + SHADOW_PAD,
+      placement: "notch",
+      y: Math.round(fy * 100) / 100,
+      width: Math.round(w * 100) / 100,
+      height: Math.round(h * 100) / 100,
     });
   }
 
+  expandedHeight(count) {
+    const d = this.dims;
+    const rows = Math.max(1, Math.min(count, this.cfg.max_agents));
+    const extra = count > this.cfg.max_agents ? 18 * d.s : 0;
+    return d.barH + 2 * d.s + rows * 27 * d.s + extra + 26 * d.s;
+  }
+
   applyTarget(k, zeta) {
-    let w = COLLAPSED_W;
-    let h = COLLAPSED_H;
+    let w = this.dims.cw;
+    let h = this.dims.ch;
     if (this.notice) {
-      w = NOTICE_W;
+      if (this.noticeDetail && this.noticeLayout) {
+        w = this.noticeLayout.width;
+        h = this.noticeLayout.height;
+      } else {
+        w = this.dims.nw + 36 * this.dims.s;
+        h = this.dims.nh;
+      }
     } else if (this.expanded) {
-      w = EXPANDED_W;
-      h = expandedHeight((agents() ?? []).length);
+      w = this.dims.ew;
+      h = this.expandedHeight((agents() ?? []).length);
     }
     this.targetW = w;
     this.targetH = h;
     this.k = k;
     this.zeta = zeta;
+    if (!this.cfg.animation) {
+      this.bodyW = w;
+      this.bodyH = h;
+      this.velW = 0;
+      this.velH = 0;
+      this.animating = false;
+      this.shadowAlpha = 1;
+      this.syncFrame();
+      return;
+    }
     this.shadowAlpha = 0;
     if (
       Math.abs(this.bodyW - w) < 0.06 &&
@@ -319,32 +819,196 @@ export default class NotchIsland extends View {
     this.syncFrame();
   }
 
+  // Snap the island back to the top-center (after pinning or dropping near
+  // the top edge), tweening position and the notch flare together.
+  startSnap() {
+    const scr = this.screen();
+    const from = this.freePos ?? { cx: scr.width / 2, top: this.islandTop() };
+    this.hoverEpoch++;
+    this.dragging = false;
+    if (!this.cfg.animation) {
+      this.freePos = null;
+      this.morphT = 1;
+      this.snapAnim = null;
+      this.syncFrame();
+      return;
+    }
+    this.snapAnim = {
+      t0: Date.now(),
+      dur: 0.26,
+      fromCx: from.cx,
+      fromTop: from.top,
+      toCx: scr.width / 2,
+      toTop: 0,
+      fromMorph: this.morphT,
+      toMorph: 1,
+    };
+  }
+
+  stepSnap(now) {
+    const a = this.snapAnim;
+    if (!a) return false;
+    const t = clamp((now - a.t0) / 1000 / a.dur, 0, 1);
+    const e = t * t * (3 - 2 * t);
+    this.morphT = a.fromMorph + (a.toMorph - a.fromMorph) * e;
+    this.freePos = {
+      cx: a.fromCx + (a.toCx - a.fromCx) * e,
+      top: a.fromTop + (a.toTop - a.fromTop) * e,
+    };
+    if (t >= 1) {
+      this.snapAnim = null;
+      this.morphT = a.toMorph;
+      if (a.toMorph >= 0.999) this.freePos = null;
+      else this.freePos = { cx: a.toCx, top: a.toTop };
+    }
+    this.syncFrame();
+    return true;
+  }
+
   // ---- hover ---------------------------------------------------------------
   onHover(hovered, cx) {
     if (hovered === this.hovered) return;
     this.hovered = hovered;
     const epoch = ++this.hoverEpoch;
     if (hovered) {
-      if (this.notice || this.expanded) return;
+      if (this.settingsOpen || this.notice || this.expanded || this.dragging || this.press || this.snapAnim) return;
+      const delay = this.cfg.hover_delay_ms;
       const id = this.winId;
       cx.spawn(async (c) => {
-        await c.sleep(200);
-        if (epoch !== this.hoverEpoch || !this.hovered || this.expanded || this.notice || id !== this.winId) return;
+        if (delay > 0) await c.sleep(delay);
+        if (
+          epoch !== this.hoverEpoch ||
+          !this.hovered ||
+          this.expanded ||
+          this.notice ||
+          this.dragging ||
+          this.press ||
+          this.snapAnim ||
+          this.settingsOpen ||
+          id !== this.winId
+        )
+          return;
         this.expanded = true;
         this.applyTarget(330, 0.7);
         c.notify();
       });
     } else {
       if (!this.expanded) return;
+      const delay = this.cfg.leave_delay_ms;
       const id = this.winId;
       cx.spawn(async (c) => {
-        await c.sleep(120);
-        if (epoch !== this.hoverEpoch || this.hovered || !this.expanded || id !== this.winId) return;
+        if (delay > 0) await c.sleep(delay);
+        if (
+          epoch !== this.hoverEpoch ||
+          this.hovered ||
+          !this.expanded ||
+          this.dragging ||
+          this.press ||
+          this.settingsOpen ||
+          id !== this.winId
+        )
+          return;
         this.expanded = false;
         this.applyTarget(620, 1.0);
         c.notify();
       });
     }
+  }
+
+  // ---- drag / pin -----------------------------------------------------------
+  islandDown(e, cx) {
+    if (this.settingsOpen || this.notice) return;
+    if (this.pinned) return;
+    const scrX = this.frameX + e.position.x;
+    const scrY = this.frameY + e.position.y;
+    const curCx = this.freePos ? this.freePos.cx : this.frameX + this.marginX() + this.bodyW / 2;
+    const curTop = this.freePos ? this.freePos.top : this.frameY;
+    this.press = {
+      startX: scrX,
+      startY: scrY,
+      offCx: scrX - curCx,
+      offTop: scrY - curTop,
+      moved: false,
+    };
+    this.snapAnim = null;
+    // Stop any pending hover expand/collapse while the press is down.
+    this.hoverEpoch++;
+    cx.notify();
+  }
+
+  islandMove(e, cx) {
+    const p = this.press;
+    if (!p || this.settingsOpen) return;
+    const scrX = this.frameX + e.position.x;
+    const scrY = this.frameY + e.position.y;
+    if (!p.moved) {
+      const dx = scrX - p.startX;
+      const dy = scrY - p.startY;
+      if (Math.hypot(dx, dy) < Math.max(4 * this.dims.s, 3)) return;
+      p.moved = true;
+      this.dragging = true;
+      this.expanded = false;
+      this.snapAnim = null;
+      this.hoverEpoch++;
+    }
+    const scr = this.screen();
+    const cxWanted = clamp(scrX - p.offCx, 0, scr.width);
+    const topWanted = clamp(scrY - p.offTop, 0, Math.max(0, scr.height - 10));
+    this.freePos = { cx: cxWanted, top: topWanted };
+    if (this.dims.shape === "notch") {
+      this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), topWanted);
+    }
+    this.syncFrame();
+    cx.notify();
+  }
+
+  islandUp(e, cx) {
+    const p = this.press;
+    this.press = null;
+    if (!p) return;
+    if (!p.moved) {
+      cx.notify();
+      return;
+    }
+    this.dragging = false;
+    this.suppressClickUntil = Date.now() + 180;
+    const top = this.islandTop();
+    if (top <= this.dockThreshold()) {
+      // Dropped near the top: collapse and snap back into the notch.
+      if (this.expanded) {
+        this.expanded = false;
+        this.applyTarget(620, 1.0);
+      }
+      this.startSnap();
+    } else {
+      if (this.dims.shape === "notch") {
+        this.morphT = 1 - smoothstep(0, Math.max(1, this.dockThreshold()), top);
+      }
+      this.syncFrame();
+    }
+    cx.notify();
+  }
+
+  clickSuppressed() {
+    if (this.suppressClickUntil && Date.now() < this.suppressClickUntil) {
+      this.suppressClickUntil = 0;
+      return true;
+    }
+    return false;
+  }
+
+  togglePin(cx) {
+    this.pinned = !this.pinned;
+    if (this.pinned && this.freePos) {
+      if (this.expanded) {
+        this.expanded = false;
+        this.applyTarget(620, 1.0);
+      }
+      this.startSnap();
+    } else if (this.pinned && !this.freePos) {
+      this.morphT = 1;
+    }
+    cx.notify();
   }
 
   // ---- actions -------------------------------------------------------------
@@ -365,16 +1029,10 @@ export default class NotchIsland extends View {
 
   clickRow(a, cx) {
     cx.stop_propagation();
+    if (this.clickSuppressed()) return;
     this.expanded = false;
     this.applyTarget(620, 1.0);
     this.openHerdr(cx, a.address);
-    cx.notify();
-  }
-
-  clickNotice(n, cx) {
-    cx.stop_propagation();
-    this.dismissNotice();
-    this.openHerdr(cx, n.terminal || "");
     cx.notify();
   }
 
@@ -400,18 +1058,321 @@ export default class NotchIsland extends View {
 
   showNotice() {
     const n = this.queue.shift();
-    if (!n || this.notice) return;
+    if (!n || this.notice || this.settingsOpen) return;
     this.notice = n;
+    this.noticeDetail = false;
+    this.noticeLayout = null;
     this.expanded = false;
     this.hoverEpoch++;
-    this.noticeDeadline = Date.now() + 5000;
+    this.noticeDeadline = Date.now() + this.cfg.notification_seconds * 1000;
+    this.playNoticeSound(n.level);
     this.applyTarget(300, 0.78);
   }
 
   dismissNotice() {
     if (!this.notice) return;
     this.notice = null;
+    this.noticeDetail = false;
+    this.noticeLayout = null;
     this.applyTarget(340, 0.88);
+  }
+
+  clickNotice(n, cx) {
+    cx.stop_propagation();
+    if (this.clickSuppressed()) return;
+    if (!this.noticeDetail) {
+      this.expandNoticeDetail(n, cx);
+      return;
+    }
+    this.dismissNotice();
+    this.openHerdr(cx, n.terminal || "");
+    cx.notify();
+  }
+
+  expandNoticeDetail(n, cx) {
+    const layout = this.buildNoticeDetail(n);
+    if (!layout || layout.width <= 0 || layout.height <= 0) return;
+    this.noticeDetail = true;
+    this.noticeLayout = layout;
+    this.noticeDeadline = Date.now() + this.cfg.notification_seconds * 1000;
+    this.applyTarget(320, 0.78);
+    cx.notify();
+  }
+
+  buildNoticeDetail(n) {
+    const s = this.dims.s;
+    const width = Math.max(300 * s, this.dims.nw + 36 * s);
+    const padX = ND_PAD_X * s;
+    const padTop = ND_PAD_TOP * s;
+    const padBottom = ND_PAD_BOTTOM * s;
+    const icon = ND_ICON * s;
+    const iconGap = ND_ICON_GAP * s;
+    const textX = padX + icon + iconGap;
+    const textW = Math.max(40, width - textX - padX);
+    const titleTrim = (n.title || "").trim();
+    const bodyTrim = (n.body || "").trim();
+    const titleText = titleTrim || bodyTrim;
+    const bodyText = titleTrim ? bodyTrim : "";
+    const titleFs = Math.max(13.5 * s, 9);
+    const bodyFs = Math.max(12 * s, 9);
+    const footFs = Math.max(11 * s, 8);
+    const titleLh = titleFs * ND_TITLE_LH;
+    const bodyLh = bodyFs * ND_BODY_LH;
+    const titleStep = titleLh + ND_TITLE_EXTRA * s;
+    const bodyStep = bodyLh + ND_BODY_EXTRA * s;
+    const titleLines = titleText ? wrapNoticeText(titleText, titleFs, true, textW) : [];
+    const bodyLines = bodyText ? wrapNoticeText(bodyText, bodyFs, false, textW) : [];
+    const titleH = titleLines.length ? titleLines.length * titleStep - ND_TITLE_EXTRA * s : 0;
+    const bodyH = bodyLines.length ? bodyLines.length * bodyStep - ND_BODY_EXTRA * s : 0;
+    let contentH = Math.max(icon, titleH);
+    if (bodyLines.length) contentH += ND_GAP_BODY * s + bodyH;
+    const height = padTop + contentH + ND_GAP_FOOTER * s + ND_FOOTER_H * s + padBottom;
+    return {
+      width,
+      height,
+      s,
+      padX,
+      padTop,
+      padBottom,
+      icon,
+      iconGap,
+      textX,
+      textW,
+      titleFs,
+      bodyFs,
+      footFs,
+      titleLh,
+      bodyLh,
+      titleStep,
+      bodyStep,
+      titleLines,
+      bodyLines,
+      titleH,
+    };
+  }
+
+  playNoticeSound(level) {
+    if (!this.cfg.sound) return;
+    const choice = this.cfg.sound_choice;
+    let name;
+    if (["glass", "ping", "sosumi", "basso", "pop"].includes(choice)) name = choice;
+    else if (choice === "asterisk") name = "glass";
+    else if (choice === "exclamation") name = "sosumi";
+    else if (choice === "question") name = "pop";
+    else if (choice === "hand") name = "basso";
+    else if (level === "error") name = "basso";
+    else if (level === "warning") name = "sosumi";
+    else if (level === "attention") name = "ping";
+    else name = "glass";
+    const path = `${appHome()}/mods/${MOD}/sounds/${name}.wav`;
+    try {
+      playSound(path, { volume: this.cfg.sound_volume });
+    } catch {}
+  }
+
+  previewSound() {
+    this.playNoticeSound("success");
+  }
+
+  // ---- settings ------------------------------------------------------------
+  settingsColors() {
+    const light = ["light", "cream", "glass-light"].includes(this.cfg.theme);
+    return light ? SETTINGS_LIGHT : SETTINGS_DARK;
+  }
+
+  openSettings(cx) {
+    if (this.settingsOpen) return;
+    this.settingsOpen = true;
+    this.settingsTab = 0;
+    this.settingsDrag = null;
+    this.sliderDrag = null;
+    this.expanded = false;
+    this.hovered = false;
+    this.dragging = false;
+    this.press = null;
+    this.snapAnim = null;
+    this.queue = [];
+    this.notice = null;
+    this.noticeDetail = false;
+    this.noticeLayout = null;
+    this.hoverEpoch++;
+    this.animating = false;
+    this.shadowAlpha = 1;
+    this.bodyW = this.dims.cw;
+    this.bodyH = this.dims.ch;
+    this.targetW = this.dims.cw;
+    this.targetH = this.dims.ch;
+    this.velW = 0;
+    this.velH = 0;
+    const scr = this.screen();
+    this.settingsX = Math.max(0, Math.round((scr.width - SW) / 2));
+    this.settingsY = Math.max(0, Math.round((scr.height - SH) / 2));
+    this.syncFrame();
+    cx.notify();
+  }
+
+  closeSettings(cx) {
+    if (!this.settingsOpen) return;
+    this.settingsOpen = false;
+    this.settingsDrag = null;
+    this.sliderDrag = null;
+    this.expanded = false;
+    this.bodyW = this.dims.cw;
+    this.bodyH = this.dims.ch;
+    this.targetW = this.dims.cw;
+    this.targetH = this.dims.ch;
+    this.velW = 0;
+    this.velH = 0;
+    this.animating = false;
+    this.shadowAlpha = 1;
+    if (this.pinned) {
+      this.freePos = null;
+      this.morphT = 1;
+    }
+    this.syncFrame();
+    cx.notify();
+  }
+
+  openJsonFile(cx) {
+    cx.spawn(async () => {
+      try {
+        if (this.cfgRaw == null) await this.saveConfig();
+        await exec("notepad.exe", [this.cfgPath], { timeout: 3000 });
+      } catch {}
+    });
+  }
+
+  applySetting(act, cx) {
+    if (!act) return;
+    if (act.type === "tab") {
+      if (act.v >= 0 && act.v < 3) {
+        this.settingsTab = act.v;
+        cx.notify();
+      }
+      return;
+    }
+    if (act.type === "done") {
+      this.closeSettings(cx);
+      return;
+    }
+    if (act.type === "json") {
+      this.openJsonFile(cx);
+      return;
+    }
+    const cfg = this.cfg;
+    let soundPreview = false;
+    switch (act.type) {
+      case "shape":
+        cfg.shape = ["notch", "pill", "minimal"][act.v] ?? "notch";
+        break;
+      case "theme":
+        cfg.theme = ["dark", "light", "cream", "glass-dark", "glass-light"][act.v] ?? "dark";
+        break;
+      case "scale":
+        cfg.scale = clamp(Math.round(cfg.scale + act.delta), 50, 200);
+        break;
+      case "opacity":
+        cfg.opacity = clamp(Math.round((cfg.opacity + act.delta) * 100) / 100, 0.2, 1);
+        break;
+      case "toggle":
+        cfg[act.key] = !cfg[act.key];
+        break;
+      case "sound":
+        cfg.sound_choice = ["auto", "glass", "sosumi", "pop", "basso"][act.v] ?? "auto";
+        soundPreview = true;
+        break;
+      default:
+        return;
+    }
+    this.cfg = normalizeConfig(cfg);
+    this.dims = deriveDims(this.cfg);
+    this.pal = derivePalette(this.cfg);
+    this.shapeCache.clear();
+    // The panel keeps its size; apply the change to the island and save.
+    if (soundPreview) this.previewSound();
+    this.scheduleSave(40);
+    cx.notify();
+  }
+
+  beginSlider(act, x, min, max, integer, cx) {
+    const trackX = 214 + 78; // row_x (content x + 16) + label column
+    const trackW = 448 - 78 - 72 - 14;
+    this.sliderDrag = { act, trackX, trackW, min, max, integer };
+    this.applySliderAt(x);
+    this.scheduleSave(120);
+    cx.notify();
+  }
+
+  applySliderAt(x) {
+    const s = this.sliderDrag;
+    if (!s) return;
+    const frac = clamp((x - s.trackX) / Math.max(1, s.trackW), 0, 1);
+    let v = s.min + (s.max - s.min) * frac;
+    v = s.integer ? Math.round(v) : Math.round(v * 100) / 100;
+    const cfg = this.cfg;
+    switch (s.act) {
+      case "volume":
+        cfg.sound_volume = clamp(v, 0.1, 1);
+        break;
+      case "notif":
+        cfg.notification_seconds = clamp(v, 1, 60);
+        break;
+      case "maxicons":
+        cfg.max_icons = Math.round(clamp(v, 0, 10));
+        break;
+      case "hover":
+        cfg.hover_delay_ms = clamp(v, 0, 1000);
+        break;
+      case "leave":
+        cfg.leave_delay_ms = clamp(v, 0, 1000);
+        break;
+      default:
+        return;
+    }
+    this.dims = deriveDims(cfg);
+    this.pal = derivePalette(cfg);
+  }
+
+  settingsDown(e, cx) {
+    if (this.sliderDrag) return;
+    this.settingsDrag = { offX: e.position.x, offY: e.position.y };
+    cx.notify();
+  }
+
+  settingsMove(e, cx) {
+    if (this.sliderDrag) {
+      this.applySliderAt(e.position.x);
+      cx.notify();
+      return;
+    }
+    if (!this.settingsDrag) return;
+    const scr = this.screen();
+    const cursorX = this.settingsX + e.position.x;
+    const cursorY = this.settingsY + e.position.y;
+    let nx = cursorX - this.settingsDrag.offX;
+    let ny = cursorY - this.settingsDrag.offY;
+    nx = clamp(nx, -(SW - 120), scr.width - 120);
+    ny = clamp(ny, 0, scr.height - 80);
+    this.settingsX = Math.round(nx);
+    this.settingsY = Math.round(ny);
+    this.syncFrame();
+    cx.notify();
+  }
+
+  settingsUp(e, cx) {
+    if (this.sliderDrag) {
+      const act = this.sliderDrag.act;
+      this.sliderDrag = null;
+      this.cfg = normalizeConfig(this.cfg);
+      if (act === "volume") this.previewSound();
+      this.scheduleSave(30);
+      cx.notify();
+      return;
+    }
+    if (this.settingsDrag) {
+      this.settingsDrag = null;
+      cx.notify();
+    }
   }
 
   // ---- live data -----------------------------------------------------------
@@ -452,7 +1413,8 @@ export default class NotchIsland extends View {
       let last = Date.now();
       let first = true;
       for (;;) {
-        const frameMs = this.animating || this.shadowAlpha < 1 ? 16 : this.spinning() || this.notice ? 33 : 100;
+        const busy = this.animating || this.snapAnim || this.shadowAlpha < 1;
+        const frameMs = busy ? 16 : this.spinning() || this.notice ? 33 : 100;
         try {
           await cx.sleep(frameMs);
         } catch {
@@ -468,10 +1430,14 @@ export default class NotchIsland extends View {
         last = now;
         let dirty = false;
         try {
+          if (this.snapAnim) {
+            this.stepSnap(now);
+            dirty = true;
+          }
           if (this.animating) {
             this.stepAnim(dt);
             dirty = true;
-          } else if (this.shadowAlpha < 1) {
+          } else if (this.shadowAlpha < 1 && this.cfg.animation) {
             // The shadow fades in over the settle, like the companion did.
             this.shadowAlpha = Math.min(1, this.shadowAlpha + dt / 0.11);
             dirty = true;
@@ -481,21 +1447,32 @@ export default class NotchIsland extends View {
             dirty = true;
           }
           if (this.pollAgents()) dirty = true;
-          // The expanded panel's height follows the session count.
-          const wantH = this.expanded && !this.notice ? expandedHeight((agents() ?? []).length) : null;
-          if (wantH !== null && Math.abs(wantH - this.targetH) > 0.1) {
-            this.applyTarget(this.k, this.zeta);
-            dirty = true;
+          if (this.saveDue && now >= this.saveDue) {
+            this.saveDue = 0;
+            this.saveConfig();
           }
-          if (this.notice) {
-            if (this.hovered) this.noticeDeadline = now + 300;
-            else if (now >= this.noticeDeadline) {
-              this.dismissNotice();
+          if (this.suppressClickUntil && now > this.suppressClickUntil) this.suppressClickUntil = 0;
+          if (!this.settingsOpen) {
+            // The expanded panel's height follows the session count.
+            const wantH = this.expanded && !this.notice ? this.expandedHeight((agents() ?? []).length) : null;
+            if (wantH !== null && Math.abs(wantH - this.targetH) > 0.1) {
+              this.applyTarget(this.k, this.zeta);
               dirty = true;
             }
-          } else if (this.queue.length && !this.expanded && !this.animating && !this.hovered) {
-            this.showNotice();
-            dirty = true;
+            if (this.notice) {
+              if (this.hovered) {
+                // A compact notice waits 300 ms after the pointer leaves; a
+                // detail card gets the full notification time to be read.
+                const hold = this.noticeDetail ? this.cfg.notification_seconds * 1000 : 300;
+                this.noticeDeadline = now + hold;
+              } else if (now >= this.noticeDeadline) {
+                this.dismissNotice();
+                dirty = true;
+              }
+            } else if (this.queue.length && !this.expanded && !this.animating && !this.hovered && !this.dragging && !this.press) {
+              this.showNotice();
+              dirty = true;
+            }
           }
         } catch {
           break;
@@ -512,12 +1489,38 @@ export default class NotchIsland extends View {
   }
 
   // ---- drawing -------------------------------------------------------------
-  paths(w, h, pc, t) {
-    const key = `${Math.round(w * 20)}|${Math.round(h * 20)}|${Math.round(pc * 200)}|${Math.round(t * 100)}`;
+  shapeParams(w, h, pc, morph, isDetail) {
+    const d = this.dims;
+    const s = d.s;
+    const pillR = Math.min(h * 0.5, w * 0.5);
+    if (d.shape === "minimal") {
+      return { flare: 0, flareH: 0, radius: h * 0.5, roundR: h * 0.5, t: 0 };
+    }
+    if (d.shape === "pill") {
+      const cap = 15 * s + (26 * s - 15 * s) * pc;
+      const r = Math.min(pillR, cap);
+      return { flare: 0, flareH: 0, radius: r, roundR: r, t: 0 };
+    }
+    const flare = 5 * s + (d.flare - 5 * s) * pc;
+    const flareH = 8 * s + (d.flareH - 8 * s) * pc;
+    const limit = d.radius * Math.min(w / Math.max(1, d.ew), 1);
+    const notchR = 12.5 * s + (limit - 12.5 * s) * pc;
+    const want = 16 * s;
+    let roundR;
+    if (isDetail) roundR = Math.min(want, pillR);
+    else roundR = pillR + (Math.min(want, pillR) - pillR) * Math.max(0, pc);
+    return { flare, flareH, radius: notchR, roundR, t: clamp(morph, 0, 1) };
+  }
+
+  paths(w, h, pc, morph, isDetail) {
+    const d = this.dims;
+    const s = d.s;
+    const margin = this.marginX();
+    const key = `${d.shape}|${Math.round(s * 100)}|${Math.round(d.flare * 10)}|${Math.round(d.radius * 10)}|${isDetail ? 1 : 0}|${Math.round(w * 20)}|${Math.round(h * 20)}|${Math.round(pc * 200)}|${Math.round(morph * 100)}`;
     const hit = this.shapeCache.get(key);
     if (hit) return hit;
-    const sp = shapeParams(w, h, pc, t);
-    const pts = morphPolygon(MARGIN_X, 0, w, h, sp.flare, sp.flareH, sp.radius, sp.roundR, t);
+    const sp = this.shapeParams(w, h, pc, morph, isDetail);
+    const pts = morphPolygon(margin, 0, w, h, sp.flare, sp.flareH, sp.radius, sp.roundR, sp.t);
     let fill = null;
     let rim = null;
     try {
@@ -528,17 +1531,17 @@ export default class NotchIsland extends View {
     // Stack inflated copies at the fitted alphas above.
     const shadows = [];
     for (const layer of SHADOW_LAYERS) {
-      const d = layer.d;
+      const dd = layer.d * s;
       const spts = morphPolygon(
-        MARGIN_X - d,
-        SHADOW_DY - d,
-        w + 2 * d,
-        h + 2 * d,
-        sp.flare + d,
+        margin - dd,
+        SHADOW_DY * s - dd,
+        w + 2 * dd,
+        h + 2 * dd,
+        sp.flare + dd,
         sp.flareH,
-        sp.radius + d,
-        sp.roundR + d,
-        t,
+        sp.radius + dd,
+        sp.roundR + dd,
+        sp.t,
       );
       let path = null;
       try {
@@ -552,30 +1555,25 @@ export default class NotchIsland extends View {
     return out;
   }
 
-  bgLayer(w, h, pc, t) {
-    const ps = this.paths(w, h, pc, t);
-    const layer = div().absolute().top(0).left(0).w(MARGIN_X * 2 + w).h(h + SHADOW_PAD);
+  bgLayer(w, h, pc, morph, isDetail) {
+    const ps = this.paths(w, h, pc, morph, isDetail);
+    const margin = this.marginX();
+    const pad = this.shadowPad();
+    const layer = div().absolute().top(0).left(0).w(margin * 2 + w).h(h + pad);
     if (this.shadowAlpha > 0.01 && ps.shadows.length) {
       for (const s of ps.shadows) {
         const a = Math.round(s.a * 255 * this.shadowAlpha);
         if (a <= 0) continue;
-        layer.child(
-          window.paint_path(s.path, rgba(0, 0, 0, a)).absolute().top(0).left(0).size_full(),
-        );
+        layer.child(window.paint_path(s.path, rgba(0, 0, 0, a)).absolute().top(0).left(0).size_full());
       }
     }
     if (ps.fill) {
       layer.child(
-        window
-          .paint_path(ps.fill, Background.linear_gradient(180, P.top, P.bg))
-          .absolute()
-          .top(0)
-          .left(0)
-          .size_full(),
+        window.paint_path(ps.fill, Background.linear_gradient(180, this.pal.top, this.pal.bg)).absolute().top(0).left(0).size_full(),
       );
     }
     if (ps.rim) {
-      layer.child(window.paint_path(ps.rim, P.rim).absolute().top(0).left(0).size_full());
+      layer.child(window.paint_path(ps.rim, this.pal.rim).absolute().top(0).left(0).size_full());
     }
     return layer;
   }
@@ -589,8 +1587,9 @@ export default class NotchIsland extends View {
   // The working ring: an almost closed golden circle, bright at its head and
   // fading out along the tail (the same reading as Herdr's own list).
   ringEl() {
-    const r = 5.5;
-    const lw = 2;
+    const s = this.dims.s;
+    const r = 5.5 * s;
+    const lw = 2 * s;
     const rr = r - lw / 2;
     const span = TAU * 0.9;
     const steps = 36;
@@ -614,14 +1613,7 @@ export default class NotchIsland extends View {
       basePath = b.build();
     } catch {}
     if (basePath) {
-      box.child(
-        window
-          .paint_path(basePath, rgba(196, 166, 104, tailAlpha))
-          .absolute()
-          .top(0)
-          .left(0)
-          .size_full(),
-      );
+      box.child(window.paint_path(basePath, rgba(196, 166, 104, tailAlpha)).absolute().top(0).left(0).size_full());
     }
     for (let i = 0; i < steps; i++) {
       const t0 = i / steps;
@@ -645,39 +1637,47 @@ export default class NotchIsland extends View {
   }
 
   header(w, expandedLook) {
+    const d = this.dims;
+    const s = d.s;
     const list = this.sorted;
-    const iconSize = 15;
-    const ringW = 11;
-    const iconGap = 7;
-    const groupGap = 10;
-    const rightPad = expandedLook ? 34 : 23;
+    const iconSize = 15 * s;
+    const ringW = 11 * s;
+    const iconGap = 7 * s;
+    const groupGap = 10 * s;
+    const rightPad = (expandedLook ? 34 : 23) * s;
     const avail = Math.max(0, w - rightPad);
     const dotW = (a) => (a.status === "working" ? iconGap + ringW : 0);
-    let shown = list.length;
+    const p = this.pal;
+    const maxIcons = Math.max(0, this.cfg.max_icons);
+    const showIcons = this.cfg.show_icons && maxIcons > 0;
+    let shown = showIcons ? Math.min(list.length, Math.max(0, list.length)) : 0;
     let plusText = "";
-    for (;;) {
-      const series =
-        list.slice(0, shown).reduce((s, a) => s + iconSize + dotW(a), 0) + Math.max(0, shown - 1) * groupGap;
-      plusText = shown < list.length ? `+${list.length - shown}` : "";
-      const plus = plusText ? plusWidth(plusText) + groupGap : 0;
-      if (shown === 0 || series + plus <= avail) break;
-      shown--;
+    if (showIcons) {
+      for (;;) {
+        const series = list.slice(0, shown).reduce((sum, a) => sum + iconSize + dotW(a), 0) + Math.max(0, shown - 1) * groupGap;
+        plusText = shown < list.length ? `+${list.length - shown}` : "";
+        const plus = plusText ? plusWidth(plusText) * s + groupGap : 0;
+        if (shown === 0 || series + plus <= avail) break;
+        shown--;
+      }
     }
-    const centerW = expandedLook ? Math.max(0, w - 34) : w;
+    const centerW = expandedLook ? Math.max(0, w - 34 * s) : w;
     const row = h_flex().gap(groupGap).items_center();
-    for (const a of list.slice(0, shown)) {
-      const g = h_flex().items_center().gap(iconGap).flex_none().child(this.iconEl(a, iconSize));
-      if (a.status === "working") g.child(this.ringEl());
-      row.child(g);
-    }
-    if (plusText) {
-      row.child(div().text_size(10).text_color(P.dim).child(plusText));
+    if (showIcons) {
+      for (const a of list.slice(0, shown)) {
+        const g = h_flex().items_center().gap(iconGap).flex_none().child(this.iconEl(a, iconSize));
+        if (a.status === "working") g.child(this.ringEl());
+        row.child(g);
+      }
+      if (plusText) {
+        row.child(div().text_size(Math.max(10 * s, 7.5)).text_color(p.dim).child(plusText));
+      }
     }
     return h_flex()
       .absolute()
       .top(0)
       .left(0)
-      .h(BAR_H)
+      .h(Math.min(d.barH, this.bodyH))
       .w(centerW)
       .items_center()
       .justify_center()
@@ -685,21 +1685,24 @@ export default class NotchIsland extends View {
   }
 
   listEl(w, reveal) {
-    const top = BAR_H + 2;
-    const x = 12;
-    const rw = w - 24;
-    const rowH = 25;
-    const rowGap = 2;
+    const d = this.dims;
+    const s = d.s;
+    const p = this.pal;
+    const top = d.barH + 2 * s;
+    const x = 12 * s;
+    const rw = w - 24 * s;
+    const rowH = 25 * s;
+    const rowGap = 2 * s;
     const list = this.sorted;
     const wrap = v_flex().absolute().left(x).top(top).w(rw).opacity(reveal).gap(rowGap);
     if (list.length === 0) {
       return wrap
-        .pt(8)
-        .pl(6)
-        .child(div().text_size(11.5).text_color(P.dim).child("没有运行中的会话"));
+        .pt(8 * s)
+        .pl(6 * s)
+        .child(div().text_size(Math.max(11.5 * s, 9)).text_color(p.dim).child("没有运行中的会话"));
     }
-    const max = MAX_AGENTS;
-    list.slice(0, max).forEach((a, i) => {
+    const max = Math.max(1, this.cfg.max_agents);
+    list.slice(0, max).forEach((a) => {
       const st = STATUS[a.status] ?? STATUS.idle;
       const name = programName(a);
       const sub = a.space_name || a.pane_name || a.title || "";
@@ -709,34 +1712,35 @@ export default class NotchIsland extends View {
         .w(rw)
         .h(rowH)
         .flex_none()
-        .rounded(8)
+        .rounded(8 * s)
         .items_center()
-        .pl(7)
-        .pr(7)
+        .pl(7 * s)
+        .pr(7 * s)
         .cursor_pointer()
-        .hover((s) => s.bg(P.rowHover))
+        .hover((style) => style.bg(p.rowHover))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => this.clickRow(a, cx))
-        .child(this.iconEl(a, 17))
+        .child(this.iconEl(a, 17 * s))
         .child(
           div()
-            .ml(8)
+            .ml(8 * s)
             .flex_1()
             .min_w(0)
             .truncate()
-            .text_size(11.5)
-            .text_color(P.fg)
+            .text_size(Math.max(11.5 * s, 9))
+            .text_color(p.fg)
             .child(label),
         )
-        .child(div().ml(8).flex_none().text_size(10).text_color(st.color).child(st.label));
+        .child(div().ml(8 * s).flex_none().text_size(Math.max(10 * s, 8)).text_color(st.color).child(st.label));
       wrap.child(row);
     });
     if (list.length > max) {
       wrap.child(
         div()
-          .mt(1)
-          .ml(7)
-          .text_size(10)
-          .text_color(P.dim)
+          .mt(1 * s)
+          .ml(7 * s)
+          .text_size(Math.max(10 * s, 8))
+          .text_color(p.dim)
           .child(`还有 ${list.length - max} 个会话`),
       );
     }
@@ -744,65 +1748,82 @@ export default class NotchIsland extends View {
   }
 
   footerEl(w, h, reveal) {
+    const s = this.dims.s;
+    const p = this.pal;
     return div()
       .absolute()
       .left(0)
-      .bottom(9)
+      .bottom(9 * s)
       .w(w)
       .flex()
       .justify_center()
       .opacity(reveal)
-      .child(div().text_size(10.5).text_color(P.dim).child("点击打开 Herdr"));
+      .child(div().text_size(Math.max(10.5 * s, 8.5)).text_color(p.dim).child("点击打开 Herdr"));
   }
 
   buttons(w, alpha) {
-    const btn = (id, icon, color, hoverColor, right, tip) =>
+    const s = this.dims.s;
+    const p = this.pal;
+    const size = 18 * s;
+    const btn = (id, icon, color, hoverColor, right, tip, action) =>
       div()
         .id(id)
         .absolute()
-        .top(6)
-        .left(right ? w - 12 - 18 : 12)
-        .size(18)
-        .rounded(5)
+        .top(6 * s)
+        .left(right ? w - 12 * s - size : 12 * s)
+        .size(size)
+        .rounded(5 * s)
         .opacity(alpha)
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .tooltip(tip)
-        .hover((s) => s.bg(P.buttonHover))
+        .hover((style) => style.bg(p.buttonHover))
         .on_hover((hovered, cx) => {
           if (hovered) this.hoverBtn = id;
           else if (this.hoverBtn === id) this.hoverBtn = null;
           cx.notify();
         })
         // The panel's own click opens Herdr; these buttons must not fall
-        // through to it.
-        .on_click((_e, cx) => cx.stop_propagation())
-        .child(svg(icon).size(14).flex_none().text_color(this.hoverBtn === id ? hoverColor : color));
+        // through to it, nor start a drag.
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          action(cx);
+        })
+        .child(svg(icon).size(14 * s).flex_none().text_color(this.hoverBtn === id ? hoverColor : color));
+    const pinIcon = this.pinned ? "mods/notch-island/pin.svg" : "mods/notch-island/pin-off.svg";
     return [
-      btn("notch-settings-btn", "mods/notch-island/settings.svg", P.dim, P.fg, false, "设置"),
-      btn("notch-pin-btn", "mods/notch-island/pin.svg", P.pin, P.pin, true, "固定顶部"),
+      btn("notch-settings-btn", "mods/notch-island/settings.svg", p.dim, p.fg, false, "设置", (cx) => this.openSettings(cx)),
+      btn("notch-pin-btn", pinIcon, this.pinned ? p.pin : p.dim, this.pinned ? p.pin : p.fg, true, this.pinned ? "固定顶部" : "取消固定后可拖动", (cx) => this.togglePin(cx)),
     ];
   }
 
-  noticeEl(w, n) {
-    const compact = true;
+  noticeEl(w, h, n) {
+    const d = this.dims;
+    const s = d.s;
+    const p = this.pal;
+    const compact = h < 38 * s;
     const st = LEVEL[n.level] ?? LEVEL.info;
     const badgeCol = st.badge;
-    const badgeR = 10;
-    const badgeCx = 8 + badgeR;
-    const badgeCy = 15;
-    const dotR = 3.6;
+    const badgeR = (compact ? 10 : 13) * s;
+    const badgeCx = (compact ? 8 * s : 10) + badgeR;
+    const badgeCy = h / 2;
+    const dotR = (compact ? 3.6 : 4.5) * s;
     const haloR = dotR * 1.9;
-    const dotRight = 9;
+    const dotRight = compact ? 9 * s : 12;
     const dotCx = w - dotRight - haloR;
-    const tx = badgeCx + badgeR + 5;
-    const gap = 6;
+    const tx = badgeCx + badgeR + (compact ? 5 * s : 7);
+    const gap = compact ? 6 * s : 10;
     const textW = Math.max(20, dotCx - haloR - gap - tx);
     const line = n.title || n.body || "";
     const left = n.icon
-      ? div().absolute().left(9).top(6).child(image(n.icon).size(18).flex_none())
+      ? div()
+          .absolute()
+          .left(badgeCx - (compact ? 9 * s : 22) / 2)
+          .top(badgeCy - (compact ? 9 * s : 22) / 2)
+          .child(image(n.icon).size(compact ? 18 * s : 22).flex_none())
       : div()
           .absolute()
           .left(badgeCx - badgeR)
@@ -814,49 +1835,164 @@ export default class NotchIsland extends View {
           .items_center()
           .justify_center()
           .text_color("#FFFFFF")
-          .text_size(compact ? 10 : 13)
+          .text_size(compact ? Math.max(10 * s, 9) : 13)
           .font_bold()
           .child(st.glyph);
     const halo = div()
       .absolute()
       .left(dotCx - haloR)
-      .top(15 - haloR)
+      .top(badgeCy - haloR)
       .size(haloR * 2)
       .rounded(haloR)
       .bg(badgeCol + "47");
     const dot = div()
       .absolute()
       .left(dotCx - dotR)
-      .top(15 - dotR)
+      .top(badgeCy - dotR)
       .size(dotR * 2)
       .rounded(dotR)
       .bg(badgeCol);
+    const titleFs = compact ? Math.max(10.5 * s, 9) : Math.max(13 * s, 10);
     return [
       left,
       div()
         .absolute()
         .left(tx)
         .top(0)
-        .h(BAR_H)
+        .h(h)
         .w(textW)
         .flex()
         .items_center()
         .justify_center()
         .overflow_hidden()
-        .child(div().text_size(10.5).font_bold().text_color(P.fg).whitespace_nowrap().child(line)),
+        .child(
+          div()
+            .text_size(titleFs)
+            .font_bold()
+            .text_color(p.fg)
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(line),
+        ),
       halo,
       dot,
     ];
   }
 
+  noticeDetailEl(w, h, n, layout) {
+    const s = layout.s;
+    const p = this.pal;
+    const st = LEVEL[n.level] ?? LEVEL.info;
+    const els = [];
+    // Left icon: the program icon, else a coloured badge (aligned with the
+    // first title line).
+    const iconCy = layout.padTop + Math.max(layout.titleLh, layout.icon) / 2;
+    const iconTop = iconCy - layout.icon / 2;
+    if (n.icon) {
+      els.push(div().absolute().left(layout.padX).top(iconTop).child(image(n.icon).size(layout.icon).flex_none()));
+    } else {
+      els.push(
+        div()
+          .absolute()
+          .left(layout.padX)
+          .top(iconTop)
+          .size(layout.icon)
+          .rounded(layout.icon / 2)
+          .bg(st.badge)
+          .flex()
+          .items_center()
+          .justify_center()
+          .text_color("#FFFFFF")
+          .text_size(Math.max(12 * s, 9))
+          .font_bold()
+          .child(st.glyph),
+      );
+    }
+    layout.titleLines.forEach((line, i) => {
+      els.push(
+        div()
+          .absolute()
+          .left(layout.textX)
+          .top(layout.padTop + i * layout.titleStep)
+          .w(layout.textW)
+          .text_size(layout.titleFs)
+          .line_height(`${(layout.titleFs * ND_TITLE_LH).toFixed(1)}px`)
+          .font_bold()
+          .text_color(p.fg)
+          .whitespace_nowrap()
+          .child(line),
+      );
+    });
+    if (layout.bodyLines.length) {
+      const bodyTop = layout.padTop + layout.titleH + ND_GAP_BODY * s;
+      layout.bodyLines.forEach((line, i) => {
+        els.push(
+          div()
+            .absolute()
+            .left(layout.textX)
+            .top(bodyTop + i * layout.bodyStep)
+            .w(layout.textW)
+            .text_size(layout.bodyFs)
+            .line_height(`${(layout.bodyFs * ND_BODY_LH).toFixed(1)}px`)
+            .text_color(p.dim)
+            .whitespace_nowrap()
+            .child(line),
+        );
+      });
+    }
+    // Footer: status dot + label on the left, "click again to open" on the right.
+    const footTop = h - layout.padBottom - ND_FOOTER_H * s;
+    const footCy = footTop + (ND_FOOTER_H * s) / 2;
+    const dotR = ND_DOT_R * s;
+    const haloR = dotR * 1.9;
+    els.push(
+      div().absolute().left(layout.textX + dotR - haloR).top(footCy - haloR).size(haloR * 2).rounded(haloR).bg(st.badge + "40"),
+    );
+    els.push(div().absolute().left(layout.textX).top(footCy - dotR).size(dotR * 2).rounded(dotR).bg(st.badge));
+    els.push(
+      div()
+        .absolute()
+        .left(layout.textX + dotR * 2 + 6 * s)
+        .top(footTop)
+        .h(ND_FOOTER_H * s)
+        .flex()
+        .items_center()
+        .text_size(layout.footFs)
+        .font_bold()
+        .text_color(st.badge)
+        .whitespace_nowrap()
+        .child(st.label),
+    );
+    els.push(
+      div()
+        .absolute()
+        .right(layout.padX)
+        .top(footTop)
+        .h(ND_FOOTER_H * s)
+        .flex()
+        .items_center()
+        .text_size(layout.footFs)
+        .text_color(p.dim)
+        .whitespace_nowrap()
+        .child("再次点击打开"),
+    );
+    return els;
+  }
+
   island(id) {
     const sorted = sortAgents(agents() ?? []);
     this.sorted = sorted;
+    const d = this.dims;
+    const s = d.s;
+    const p = this.pal;
+    const margin = this.marginX();
+    const pad = this.shadowPad();
     const w = this.bodyW;
     const h = this.bodyH;
     const notice = this.notice;
-    const pc = notice ? 0 : clamp((w - COLLAPSED_W) / (EXPANDED_W - COLLAPSED_W), 0, 1);
-    const t = notice ? 0 : 1;
+    const isDetail = notice && this.noticeDetail && this.noticeLayout;
+    const pc = notice ? 0 : clamp((w - d.cw) / Math.max(1, d.ew - d.cw), 0, 1);
+    const morph = notice ? 0 : this.morphT;
     const expandedLook = !notice && (this.expanded || pc > 0.35);
     const reveal = !notice && (this.expanded || pc > 0) ? smoothstep(0.55, 0.92, pc) : 0;
 
@@ -864,13 +2000,17 @@ export default class NotchIsland extends View {
       .id("notch-island")
       .absolute()
       .top(0)
-      .left(MARGIN_X)
+      .left(margin)
       .w(w)
       .h(h)
       .on_hover((hovered, cx) => this.onHover(hovered, cx))
+      .on_mouse_down("left", (e, cx) => this.islandDown(e, cx))
+      .on_window_mouse_move((e, cx) => this.islandMove(e, cx))
+      .on_window_mouse_up("left", (e, cx) => this.islandUp(e, cx))
       .on_click((_e, cx) => {
+        if (this.clickSuppressed()) return;
         if (notice) this.clickNotice(notice, cx);
-        else this.openHerdr(cx, "");
+        else if (!this.dragging) this.openHerdr(cx, "");
       });
 
     if (!notice) body.child(this.header(w, expandedLook));
@@ -883,17 +2023,558 @@ export default class NotchIsland extends View {
       for (const b of this.buttons(w, buttonAlpha)) body.child(b);
     }
     if (notice) {
-      for (const el of this.noticeEl(w, notice)) body.child(el);
+      if (isDetail) {
+        for (const el of this.noticeDetailEl(w, h, notice, this.noticeLayout)) body.child(el);
+      } else {
+        for (const el of this.noticeEl(w, h, notice)) body.child(el);
+      }
     }
 
-    const canvasW = w + MARGIN_X * 2;
-    return div()
+    const canvasW = w + margin * 2;
+    const canvas = div()
       .id("notch-canvas")
       .w(canvasW)
-      .h(h + SHADOW_PAD)
+      .h(h + pad)
       .relative()
-      .child(this.bgLayer(w, h, pc, t))
+      .when(this.cfg.opacity < 0.999, (el) => el.opacity(this.cfg.opacity))
+      .child(this.bgLayer(w, h, pc, morph, !!isDetail))
       .child(body);
+    return canvas;
+  }
+
+  // ---- settings drawing ----------------------------------------------------
+  settingsNavItem(c, id, label, idx, icon, selected, onAct) {
+    const y = 44 + idx * 39;
+    const tileCol = idx === 0 ? c.tileAccent : idx === 1 ? c.tileViolet : c.tileDim;
+    const item = div()
+      .id(id)
+      .absolute()
+      .left(10)
+      .top(y)
+      .w(SIDEBAR_W - 20)
+      .h(36)
+      .rounded(8)
+      .when(selected, (el) => el.bg(c.navSel))
+      .when(!selected, (el) => el.hover((style) => style.bg(c.navHover)))
+      .flex()
+      .items_center()
+      .pl(12)
+      .gap(8)
+      .cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        onAct(cx);
+      });
+    if (selected) {
+      item.child(div().absolute().left(1).top(9).w(3).h(18).rounded(2).bg(c.accent));
+    }
+    item.child(
+      div()
+        .size(25)
+        .rounded(8)
+        .bg(tileCol)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_none()
+        .child(svg(icon).size(15).text_color("#FFFFFF")),
+    );
+    item.child(div().text_size(13).text_color(selected ? c.fg : c.navFg).child(label));
+    return item;
+  }
+
+  settingsJsonItem(c) {
+    const y = SH - 46;
+    return div()
+      .id("settings-json")
+      .absolute()
+      .left(10)
+      .top(y)
+      .w(SIDEBAR_W - 20)
+      .h(36)
+      .rounded(8)
+      .hover((style) => style.bg(c.navHover))
+      .flex()
+      .items_center()
+      .pl(12)
+      .gap(8)
+      .cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.applySetting({ type: "json" }, cx);
+      })
+      .child(
+        div()
+          .size(25)
+          .rounded(8)
+          .bg(c.tileJson)
+          .flex()
+          .items_center()
+          .justify_center()
+          .flex_none()
+          .child(div().text_size(10.5).font_bold().text_color("#FFFFFF").child("{}")),
+      )
+      .child(div().text_size(12.5).text_color(c.navFg).child("打开 JSON 文件"));
+  }
+
+  settingsSegmented(c, id, x, y, options, onPick) {
+    const row = h_flex().id(id).absolute().left(x).top(y).p(3).gap(2).rounded(8).bg(c.segBg);
+    options.forEach((opt, i) => {
+      const selected = opt.selected;
+      // Fixed option width (labels are 2–4 CJK characters): keeps the control
+      // compact and the hit geometry predictable.
+      const w = Math.max(40, textWidth(opt.label, 12, false) + 16);
+      const item = div()
+        .id(`${id}-${i}`)
+        .w(w)
+        .h(26)
+        .rounded(6)
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(selected, (el) => el.bg(c.segSel))
+        .when(!selected, (el) => el.hover((style) => style.bg(c.hoverOverlay)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          onPick(i, cx);
+        })
+        .child(div().text_size(12).text_color(selected ? c.segFg : c.segMuted).child(opt.label));
+      row.child(item);
+    });
+    return row;
+  }
+
+  settingsRowLabel(c, rowX, rowY, rowH, label) {
+    return div()
+      .absolute()
+      .left(rowX)
+      .top(rowY + (rowH - 20) / 2)
+      .h(20)
+      .flex()
+      .items_center()
+      .text_size(13.5)
+      .text_color(c.fg)
+      .child(label);
+  }
+
+  settingsDivider(c, rowX, y, rowW) {
+    return div().absolute().left(rowX).top(y).w(rowW).h(1).bg(c.divider);
+  }
+
+  settingsToggleRow(c, rowX, rowY, rowW, title, desc, on, onToggle) {
+    const row = div()
+      .id(`toggle-${title}`)
+      .absolute()
+      .left(rowX)
+      .top(rowY)
+      .w(rowW)
+      .h(52)
+      .cursor_pointer()
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        onToggle(cx);
+      });
+    row.child(
+      div().absolute().left(0).top(8).text_size(13.5).text_color(c.fg).child(title),
+    );
+    row.child(
+      div().absolute().left(0).top(27).text_size(11.5).text_color(c.muted).child(desc),
+    );
+    const track = div()
+      .absolute()
+      .left(rowW - 34)
+      .top(16)
+      .w(34)
+      .h(20)
+      .rounded(10)
+      .bg(on ? c.switchOn : c.switchOff);
+    track.child(
+      div()
+        .absolute()
+        .left(on ? 24 : 10)
+        .top(10)
+        .ml(-7)
+        .size(14)
+        .rounded(7)
+        .bg(c.knob),
+    );
+    row.child(track);
+    return row;
+  }
+
+  settingsStepperRow(c, rowX, rowY, rowW, title, value, canMinus, canPlus, onMinus, onPlus) {
+    const row = div().absolute().left(rowX).top(rowY).w(rowW).h(44);
+    row.child(div().absolute().left(0).top(12).h(20).flex().items_center().text_size(13.5).text_color(c.fg).child(title));
+    const btn = (id, right, glyph, enabled, act) => {
+      const x = rowW - 46 - 6 - 26 - 6 - 26 + (right ? 26 + 6 : 0);
+      return div()
+        .id(id)
+        .absolute()
+        .left(x)
+        .top(9)
+        .size(26)
+        .rounded(7)
+        .bg(c.control)
+        .when(!enabled, (el) => el.opacity(0.45))
+        .when(enabled, (el) => el.hover((style) => style.bg(c.controlHover)))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          if (enabled) act(cx);
+        })
+        .child(div().text_size(14).text_color(c.controlFg).child(glyph));
+    };
+    row.child(btn(`step-${title}-minus`, false, "−", canMinus, onMinus));
+    row.child(btn(`step-${title}-plus`, true, "+", canPlus, onPlus));
+    row.child(
+      div()
+        .absolute()
+        .left(rowW - 46)
+        .top(0)
+        .w(46)
+        .h(44)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(13)
+        .text_color(c.muted)
+        .child(value),
+    );
+    return row;
+  }
+
+  settingsSliderRow(c, rowX, rowY, rowW, title, value, frac, act, min, max, integer) {
+    const trackW = rowW - 78 - 72 - 14;
+    const row = div().absolute().left(rowX).top(rowY).w(rowW).h(44);
+    row.child(div().absolute().left(0).top(12).w(78).h(20).text_size(13.5).text_color(c.fg).child(title));
+    row.child(
+      div()
+        .absolute()
+        .left(rowW - 72)
+        .top(0)
+        .w(72)
+        .h(44)
+        .flex()
+        .items_center()
+        .justify_end()
+        .text_size(13)
+        .text_color(c.muted)
+        .child(value),
+    );
+    const fillW = Math.max(5, trackW * clamp(frac, 0, 1));
+    const active = this.sliderDrag && this.sliderDrag.act === act;
+    // Hit area: the row's slider zone, 10px wider on each side of the track.
+    const hit = div()
+      .id(`slider-${act}`)
+      .absolute()
+      .left(78 - 10)
+      .top(0)
+      .w(trackW + 20)
+      .h(44)
+      .cursor_pointer()
+      .on_mouse_down("left", (e, cx) => {
+        cx.stop_propagation();
+        this.beginSlider(act, e.position.x, min, max, integer, cx);
+      });
+    hit.child(
+      div().absolute().left(10).top(19.5).w(trackW).h(5).rounded(2.5).bg(c.switchOff),
+    );
+    hit.child(
+      div()
+        .absolute()
+        .left(10)
+        .top(19.5)
+        .w(fillW)
+        .h(5)
+        .rounded(2.5)
+        .bg(active ? c.accentHover : c.accent),
+    );
+    const kx = trackW * clamp(frac, 0, 1);
+    hit.child(
+      div().absolute().left(10 + kx - 8.5).top(13.5).size(17).rounded(8.5).bg(active ? c.accentHover : c.accent),
+    );
+    hit.child(div().absolute().left(10 + kx - 5.5).top(16.5).size(11).rounded(5.5).bg(c.knob));
+    row.child(hit);
+    return row;
+  }
+
+  settingsHint(c, x, y, text) {
+    return div().absolute().left(x).top(y).text_size(11.5).text_color(c.hint).child(text);
+  }
+
+  settingsContent(c) {
+    const cx = SIDEBAR_W + 22;
+    const cw = SW - SIDEBAR_W - 44;
+    const rowX = cx + 16;
+    const rowW = cw - 32;
+    const cardY = 74;
+    const title = ["外观", "行为", "交互"][clamp(this.settingsTab, 0, 2)];
+    const els = [
+      div().absolute().left(cx).top(16).text_size(18).font_bold().text_color(c.fg).child(title),
+      this.settingsHint(c, cx, 52, ["岛体", "显示与通知", "悬停与收起"][this.settingsTab]),
+    ];
+    if (this.settingsTab === 0) {
+      els.push(div().absolute().left(cx).top(cardY).w(cw).h(192).rounded(10).bg(c.card));
+      let ry = cardY + 8;
+      const shapeIdx = ["notch", "pill", "minimal"].indexOf(this.cfg.shape);
+      els.push(this.settingsRowLabel(c, rowX, ry, 44, "形状"));
+      els.push(
+        this.settingsSegmented(
+          c,
+          "settings-shape",
+          rowX + 84,
+          ry + 6,
+          ["刘海", "胶囊", "细条"].map((label, i) => ({ label, selected: i === shapeIdx })),
+          (i, cx2) => this.applySetting({ type: "shape", v: i }, cx2),
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      const themeIdx = ["dark", "light", "cream", "glass-dark", "glass-light"].indexOf(this.cfg.theme);
+      els.push(this.settingsRowLabel(c, rowX, ry, 44, "主题"));
+      els.push(
+        this.settingsSegmented(
+          c,
+          "settings-theme",
+          rowX + 84,
+          ry + 6,
+          ["深色", "浅色", "奶油", "毛玻璃深", "毛玻璃浅"].map((label, i) => ({ label, selected: i === themeIdx })),
+          (i, cx2) => this.applySetting({ type: "theme", v: i }, cx2),
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      els.push(
+        this.settingsStepperRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "缩放",
+          `${Math.round(this.cfg.scale)}%`,
+          this.cfg.scale > 50,
+          this.cfg.scale < 200,
+          (cx2) => this.applySetting({ type: "scale", delta: -5 }, cx2),
+          (cx2) => this.applySetting({ type: "scale", delta: 5 }, cx2),
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      els.push(
+        this.settingsStepperRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "不透明度",
+          `${Math.round(this.cfg.opacity * 100)}%`,
+          this.cfg.opacity > 0.2,
+          this.cfg.opacity < 1,
+          (cx2) => this.applySetting({ type: "opacity", delta: -0.05 }, cx2),
+          (cx2) => this.applySetting({ type: "opacity", delta: 0.05 }, cx2),
+        ),
+      );
+      els.push(this.settingsHint(c, cx, cardY + 192 + 12, "外观修改会立即应用到刘海并写入 config.json。"));
+    } else if (this.settingsTab === 1) {
+      const cardH = 16 + 52 * 3 + 44 + 44 * 3;
+      els.push(div().absolute().left(cx).top(cardY).w(cw).h(cardH).rounded(10).bg(c.card));
+      let ry = cardY + 8;
+      els.push(
+        this.settingsToggleRow(c, rowX, ry, rowW, "显示 Agent 图标", "收起时在刘海内列出各会话图标", this.cfg.show_icons, (cx2) =>
+          this.applySetting({ type: "toggle", key: "show_icons" }, cx2),
+        ),
+      );
+      ry += 52;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      els.push(
+        this.settingsToggleRow(c, rowX, ry, rowW, "动画", "展开、收起和形变使用弹簧过渡", this.cfg.animation, (cx2) =>
+          this.applySetting({ type: "toggle", key: "animation" }, cx2),
+        ),
+      );
+      ry += 52;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      els.push(
+        this.settingsToggleRow(c, rowX, ry, rowW, "通知提示音", "状态通知弹出时播放提示音", this.cfg.sound, (cx2) =>
+          this.applySetting({ type: "toggle", key: "sound" }, cx2),
+        ),
+      );
+      ry += 52;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      const soundIdx = { auto: 0, glass: 1, ping: 1, asterisk: 1, sosumi: 2, exclamation: 2, pop: 3, question: 3, basso: 4, hand: 4 }[
+        this.cfg.sound_choice
+      ] ?? 0;
+      els.push(this.settingsRowLabel(c, rowX, ry, 44, "通知声音"));
+      els.push(
+        this.settingsSegmented(
+          c,
+          "settings-sound",
+          rowX + 84,
+          ry + 6,
+          ["默认", "提示", "警告", "询问", "错误"].map((label, i) => ({ label, selected: i === soundIdx })),
+          (i, cx2) => this.applySetting({ type: "sound", v: i }, cx2),
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      const vol = this.cfg.sound_volume;
+      els.push(
+        this.settingsSliderRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "提示音音量",
+          `${Math.round(vol * 100)}%`,
+          (vol - 0.1) / 0.9,
+          "volume",
+          0.1,
+          1,
+          false,
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      const secs = this.cfg.notification_seconds;
+      els.push(
+        this.settingsSliderRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "通知时长",
+          `${Math.round(secs)} 秒`,
+          (secs - 1) / 59,
+          "notif",
+          1,
+          60,
+          true,
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      els.push(
+        this.settingsSliderRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "最多图标",
+          String(this.cfg.max_icons),
+          this.cfg.max_icons / 10,
+          "maxicons",
+          0,
+          10,
+          true,
+        ),
+      );
+      els.push(this.settingsHint(c, cx, cardY + cardH + 12, "通知设置在刘海收起后同样生效。"));
+    } else {
+      els.push(div().absolute().left(cx).top(cardY).w(cw).h(104).rounded(10).bg(c.card));
+      let ry = cardY + 8;
+      els.push(
+        this.settingsSliderRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "悬停展开",
+          `${Math.round(this.cfg.hover_delay_ms)} ms`,
+          this.cfg.hover_delay_ms / 1000,
+          "hover",
+          0,
+          1000,
+          true,
+        ),
+      );
+      ry += 44;
+      els.push(this.settingsDivider(c, rowX, ry, rowW));
+      els.push(
+        this.settingsSliderRow(
+          c,
+          rowX,
+          ry,
+          rowW,
+          "离开收起",
+          `${Math.round(this.cfg.leave_delay_ms)} ms`,
+          this.cfg.leave_delay_ms / 1000,
+          "leave",
+          0,
+          1000,
+          true,
+        ),
+      );
+      els.push(this.settingsHint(c, cx, cardY + 104 + 12, "悬停延迟控制鼠标停留多久后展开；离开延迟可避免擦边立刻收起。"));
+    }
+    return els;
+  }
+
+  settingsView() {
+    const c = this.settingsColors();
+    const root = div()
+      .id("notch-settings")
+      .w(SW)
+      .h(SH)
+      .relative()
+      .rounded(14)
+      .bg(c.bg)
+      .on_mouse_down("left", (e, cx) => this.settingsDown(e, cx))
+      .on_window_mouse_move((e, cx) => this.settingsMove(e, cx))
+      .on_window_mouse_up("left", (e, cx) => this.settingsUp(e, cx));
+
+    root.child(div().absolute().left(0).top(0).w(SIDEBAR_W).h(SH).rounded_l(14).bg(c.sidebar));
+    root.child(div().absolute().left(SIDEBAR_W - 1).top(8).w(1).h(SH - 16).bg(c.line));
+    root.child(div().absolute().left(22).top(14).text_size(11).text_color(c.label).child("设置"));
+    root.child(
+      this.settingsNavItem(c, "settings-tab-0", "外观", 0, "mods/notch-island/icon-appearance.svg", this.settingsTab === 0, (cx) =>
+        this.applySetting({ type: "tab", v: 0 }, cx),
+      ),
+    );
+    root.child(
+      this.settingsNavItem(c, "settings-tab-1", "行为", 1, "mods/notch-island/icon-behavior.svg", this.settingsTab === 1, (cx) =>
+        this.applySetting({ type: "tab", v: 1 }, cx),
+      ),
+    );
+    root.child(
+      this.settingsNavItem(c, "settings-tab-2", "交互", 2, "mods/notch-island/icon-interaction.svg", this.settingsTab === 2, (cx) =>
+        this.applySetting({ type: "tab", v: 2 }, cx),
+      ),
+    );
+    root.child(this.settingsJsonItem(c));
+
+    // Done button (top-right).
+    root.child(
+      div()
+        .id("settings-done")
+        .absolute()
+        .left(SW - 22 - 68)
+        .top(14)
+        .w(68)
+        .h(30)
+        .rounded(8)
+        .bg(c.accent)
+        .hover((style) => style.bg(c.accentHover))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          this.applySetting({ type: "done" }, cx);
+        })
+        .child(div().text_size(13).font_bold().text_color("#FFFFFF").child("完成")),
+    );
+    for (const el of this.settingsContent(c)) root.child(el);
+    return root;
   }
 
   anchor() {
@@ -924,6 +2605,8 @@ export default class NotchIsland extends View {
     const p = props() ?? {};
     if (!p.window) return this.anchor();
     if (!this.winId) this.winId = p.window;
+    if (!this.screenData && p.screen) this.screenData = p.screen;
+    if (this.settingsOpen) return this.settingsView();
     return this.island(p.window);
   }
 }

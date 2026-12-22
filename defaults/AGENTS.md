@@ -1470,8 +1470,10 @@ All of it is in `herdr.d.ts`. In short:
   (`.on_hover` on the root) with `setWindowFrame(id, { width, height })`, then shrink it
   when the pointer leaves. `placement: "free"` puts it at x/y from the screen's top-left.
   `windows()` lists open mod windows (live: a copy that reads it re-renders when one
-  opens, closes or moves); `setWindowFrame(id, { x?, y?, width?, height? })` moves or
-  resizes one; `closeWindow(id)` closes it and runs its copy's `close()`. A mod window is
+  opens, closes or moves); `setWindowFrame(id, { x?, y?, width?, height?, placement? })`
+  moves or resizes one, and `placement: "free" | "notch"` lifts a notch off the top anchor
+  (so it can be dragged) or docks it back; `closeWindow(id)` closes it and runs its copy's
+  `close()`. A mod window is
   not a layout copy: open it once from any loaded copy of the mod (e.g. its block in the
   layout), guarded by `windows().some((w) => w.mod === "my-notch")`. It stays open until
   closed or the app quits, reopens on a mod runtime restart and hot-reloads with its mod.
@@ -1493,7 +1495,7 @@ All of it is in `herdr.d.ts`. In short:
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
   locally and remotely. It rejects on timeout, if the program cannot start or the machine cannot be reached.
   `hc(args)` (`hc read <t>` gives a terminal's text),
-  `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
+  `home()`, `appHome()`, `playSound("done" | "blocked" | file, { volume? })` (WAV files on Windows honor the volume).
   `knownAgents({ on })`: the agents people can start (programs.json's
   `run`), most picked first, each `installed` or not there (asked of the
   shell agents start in; a remote Unix machine's login/interactive shell when supported);

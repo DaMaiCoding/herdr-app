@@ -1550,7 +1550,17 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             Ok(to_host(&Value::Array(list)))
         })
         .function("playSound", |a| {
-            crate::sound::play(a.string(0)?);
+            let sound = a.string(0)?.to_owned();
+            let volume = a
+                .get(1)
+                .map(from_host)
+                .and_then(|v| match v {
+                    Value::Number(n) => n.as_f64(),
+                    Value::Object(o) => o.get("volume").and_then(Value::as_f64),
+                    _ => None,
+                })
+                .map(|v| v as f32);
+            crate::sound::play_with(&sound, volume);
             Ok(HostValue::Null)
         })
         .function("run", |a| {
