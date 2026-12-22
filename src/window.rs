@@ -1183,6 +1183,7 @@ impl AppWindow {
             self.refresh_mods(cx);
             window.refresh();
         }
+        crate::tray::sync_theme();
     }
 
     fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
