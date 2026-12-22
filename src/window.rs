@@ -6955,7 +6955,7 @@ mod tests {
         assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
     }
 
-    use gpui::{div, point, px, size, Context, IntoElement, MouseButton, Render, TestAppContext, Window};
+    use gpui::{div, point, px, size, Context, InputEvent, IntoElement, MouseButton, Render, TestAppContext, Window};
     use gpui::prelude::*;
 
     #[test]
