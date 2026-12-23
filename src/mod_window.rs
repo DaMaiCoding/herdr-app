@@ -454,8 +454,7 @@ mod win {
     }
 
     pub(super) fn apply_region_handle(handle: isize, region: Option<(f32, f32, f32, f32)>, scale: f32) {
-        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
-        use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowRgn;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
         let hwnd = handle as HWND;
         if unsafe { IsWindow(hwnd) } == 0 {
             return;
