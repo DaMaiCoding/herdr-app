@@ -2507,18 +2507,24 @@ export default class NotchIsland extends View {
     const haloR = dotR * 1.9;
     const dotRight = compact ? 9 * s : 12;
     const dotCx = w - dotRight - haloR;
-    const tx = badgeCx + badgeR + (compact ? 5 * s : 7);
-    const gap = compact ? 6 * s : 10;
-    const textW = Math.max(20, dotCx - haloR - gap - tx);
     const line = n.title || n.body || "";
     // Center the icon box on the badge anchor (the old /2 on the compact size
     // put the 18px icon 4.5px right and 4.5px below the text).
     const iconSize = compact ? 18 * s : 22;
+    const iconPath = noticeIcon(n);
+    // herdr.png has a 10% transparent margin on each side; measure the text
+    // gap from its visible edge so it matches the gap to the status dot.
+    const iconRight = badgeCx + iconSize / 2 - (iconPath === HERDR_ICON ? iconSize * 0.1 : 0);
+    const gap = compact ? 6 * s : 10;
+    // Text sits centered in the space between the icon and the dot, with the
+    // same gap on both sides, so long titles truncate evenly.
+    const tx = iconRight + gap;
+    const textW = Math.max(20, dotCx - dotR - gap - tx);
     const left = div()
       .absolute()
       .left(badgeCx - iconSize / 2)
       .top(badgeCy - iconSize / 2)
-      .child(image(noticeIcon(n)).size(iconSize).flex_none());
+      .child(image(iconPath).size(iconSize).flex_none());
     const halo = div()
       .absolute()
       .left(dotCx - haloR)
@@ -2551,6 +2557,7 @@ export default class NotchIsland extends View {
             .text_size(titleFs)
             .font_bold()
             .text_color(p.fg)
+            .text_center()
             .whitespace_nowrap()
             .overflow_hidden()
             .text_ellipsis()
