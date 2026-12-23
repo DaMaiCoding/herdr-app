@@ -576,6 +576,8 @@ pub enum Request {
     TrayRestart,
     /// The Windows tray menu's close: quit for real (tray.rs).
     TrayQuit,
+    /// The Windows tray menu's notch toggle (tray.rs).
+    TrayToggleNotch,
 }
 
 static REQUESTS: OnceLock<async_channel::Sender<Request>> = OnceLock::new();

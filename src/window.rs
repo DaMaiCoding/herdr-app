@@ -652,6 +652,7 @@ impl AppWindow {
         let w = Self::with_file_events(core, requests, file_events, window, cx);
         // Windows: the notification-area icon; closing the window hides there.
         crate::tray::start(window);
+        crate::tray::sync_notch(w.person.notch);
         // Windows 11: the notch bar at start (settings.json `notch`), a mod
         // window in the shipped `notch-island` mod. Not in tests, which build
         // the window through `with_file_events` to leave the desktop alone.
@@ -1256,6 +1257,7 @@ impl AppWindow {
                 self.refresh_snapshot_mods(cx);
             }
             self.sync_notch(window, cx);
+            crate::tray::sync_notch(self.person.notch);
         }
         if programs_changed {
             self.publish(cx);
@@ -5046,6 +5048,11 @@ impl AppWindow {
                 }
             }
             Request::TrayQuit => cx.quit(),
+            Request::TrayToggleNotch => {
+                self.write_person(|p| p.notch = !p.notch, window, cx);
+                self.sync_notch(window, cx);
+                crate::tray::sync_notch(self.person.notch);
+            }
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {

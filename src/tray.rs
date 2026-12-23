@@ -49,6 +49,14 @@ pub fn sync_theme() {
     imp::sync_theme();
 }
 
+/// Keeps the tray menu's notch toggle in step with settings.json `notch`.
+pub fn sync_notch(on: bool) {
+    #[cfg(windows)]
+    imp::sync_notch(on);
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
 #[cfg(windows)]
 mod imp {
     use crate::mods::Request;
@@ -58,8 +66,9 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
         GWLP_HINSTANCE, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
-        IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-        MSG, PostMessageW, BringWindowToTop, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_CHECKED, MF_DISABLED, MF_GRAYED,
+        MF_SEPARATOR, MF_STRING, MSG, PostMessageW, BringWindowToTop, PostQuitMessage, RegisterClassW,
+        RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
         ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
         WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
     };
@@ -84,12 +93,14 @@ mod imp {
     const ID_SHOW: usize = 1;
     const ID_QUIT: usize = 2;
     const ID_RESTART: usize = 3;
+    const ID_NOTCH: usize = 4;
 
     static STARTED: AtomicBool = AtomicBool::new(false);
     static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
     static ICON: AtomicIsize = AtomicIsize::new(0);
     static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
     static MENU_DARK: AtomicBool = AtomicBool::new(true);
+    static NOTCH_ON: AtomicBool = AtomicBool::new(true);
     static SENDER: OnceLock<async_channel::Sender<Request>> = OnceLock::new();
 
     /// Tells uxtheme whether the next menus should be drawn dark or light.
@@ -106,6 +117,10 @@ mod imp {
         let dark = crate::settings::get().dark;
         MENU_DARK.store(dark, Ordering::Relaxed);
         apply_menu_mode(dark);
+    }
+
+    pub(super) fn sync_notch(on: bool) {
+        NOTCH_ON.store(on, Ordering::Relaxed);
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -161,11 +176,14 @@ mod imp {
         let version = wide(&format!("Herdr {}", env!("CARGO_PKG_VERSION")));
         let show = wide("打开 Herdr");
         let restart = wide("重启 Herdr");
+        let notch = wide("显示刘海");
         let close = wide("退出 Herdr");
+        let notch_on = NOTCH_ON.load(Ordering::Relaxed);
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
             AppendMenuW(menu, MF_STRING, ID_SHOW, show.as_ptr());
             AppendMenuW(menu, MF_STRING, ID_RESTART, restart.as_ptr());
+            AppendMenuW(menu, MF_STRING | if notch_on { MF_CHECKED } else { 0 }, ID_NOTCH, notch.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, version.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -181,6 +199,7 @@ mod imp {
             match cmd as usize {
                 ID_SHOW => send(Request::TrayShow),
                 ID_RESTART => send(Request::TrayRestart),
+                ID_NOTCH => send(Request::TrayToggleNotch),
                 ID_QUIT => send(Request::TrayQuit),
                 _ => {}
             }
