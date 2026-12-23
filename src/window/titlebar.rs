@@ -95,7 +95,31 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "width": self.window_size[0],
+            "height": self.window_size[1],
         })
+    }
+
+    /// After a drag or resize settles, lets mods read the window's new size
+    /// from `window()`. Each bounds change replaces the task, so only the last
+    /// one (once the window has been let go) publishes.
+    pub(super) fn settle_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settle = crate::place::SETTLE;
+        self.size_settle = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(settle).await;
+            this.update_in(cx, |this, window, cx| {
+                let viewport = window.viewport_size();
+                let size = [f32::from(viewport.width), f32::from(viewport.height)];
+                if size == this.window_size {
+                    return;
+                }
+                this.window_size = size;
+                if mods::publish_window(this.window_json(window)) {
+                    this.refresh_snapshot_mods(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Makes a node move the window when dragged and maximize it on a double-click.

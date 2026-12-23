@@ -335,7 +335,11 @@ export function commands(): { name: string; args: { name: string; required: bool
  *  and may be false when fully covered, depending on the window manager. On Wayland it
  *  stays true unless the compositor reports the xdg-shell `suspended` state (v6 or newer).
  *  Check it from a timer to pause work when false and use `render` to restart when true.
- *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`. */
+ *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`.
+ *
+ *  `width` and `height` are the window's content size in logical pixels, as last settled
+ *  after a drag or resize (not on every frame of one). Read them in `render` to react
+ *  when the person lets go. */
 export function window(): {
   platform: "linux" | "macos" | "windows";
   titlebar: "system" | "none";
@@ -344,6 +348,8 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  width: number;
+  height: number;
 } | null;
 
 /** The pointer on screen: { ok, x, y, left } in physical pixels; left is true

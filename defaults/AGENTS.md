@@ -1334,6 +1334,8 @@ Rules:
   hidden. To pause a stream or poll, check `window()?.visible` in the timer
   and stop when it turns false. Read it in `render` and restart when true.
   `window()` is null when there is no window (`herdr-app check`), so use `?.`.
+  Its `width` and `height` (logical px) are the window's size as last settled after a
+  drag or resize; read them in `render` to react when the person lets go, without polling.
   See `herdr.d.ts` for what each platform reports.
 
 ### UI

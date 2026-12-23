@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 /// The first start's size.
 const FIRST: (f32, f32) = (1280.0, 820.0);
 /// Writes wait for a drag or resize to settle.
-const SETTLE: Duration = Duration::from_millis(400);
+pub(crate) const SETTLE: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

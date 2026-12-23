@@ -637,6 +637,11 @@ pub struct AppWindow {
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
     place_write: Option<Task<()>>,
+    /// The window's content size as last settled after a drag or resize, for
+    /// mods' `window()`. Only the settle task updates it, so a mod reading it
+    /// reacts when the window is let go, not on every frame of the drag.
+    window_size: [f32; 2],
+    size_settle: Option<Task<()>>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
 }
@@ -661,6 +666,7 @@ impl AppWindow {
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let viewport = window.viewport_size();
         let mut w = AppWindow {
             core,
             runtime,
@@ -763,6 +769,8 @@ impl AppWindow {
             _focus_lost: None,
             _place: None,
             place_write: None,
+            window_size: [f32::from(viewport.width), f32::from(viewport.height)],
+            size_settle: None,
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
@@ -770,6 +778,7 @@ impl AppWindow {
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
+            this.settle_window_size(window, cx);
         }));
         // A hidden window draws no frames, so publish here rather than in render:
         // a mod's timer can see it and stop work nobody can see.
