@@ -1081,11 +1081,15 @@ export default class NotchIsland extends View {
       this.syncFrame();
       return;
     }
-    // Size the animation envelope for the whole transition up front. The 6%
-    // slack covers the spring's overshoot (zeta 0.7 peaks around 4.6%), so the
-    // window does not have to grow again mid-animation.
-    this.envW = Math.ceil(Math.max(this.envW, w + Math.abs(w - this.bodyW) * 0.06 + 1, this.bodyW));
-    this.envH = Math.ceil(Math.max(this.envH, h + Math.abs(h - this.bodyH) * 0.06 + 1, this.bodyH));
+    // Size the animation envelope for the whole transition up front, with
+    // just enough slack for this spring's overshoot so the window never has to
+    // grow again mid-animation. A tight envelope also keeps the settle resize
+    // small: a 6% slack on the wide expand left a visible extra margin to
+    // collapse afterwards.
+    const over = zeta < 0.999 ? Math.exp((-Math.PI * zeta) / Math.sqrt(1 - zeta * zeta)) : 0;
+    const slack = Math.min(0.1, over + 0.012);
+    this.envW = Math.ceil(Math.max(this.envW, w + Math.abs(w - this.bodyW) * slack + 1, this.bodyW));
+    this.envH = Math.ceil(Math.max(this.envH, h + Math.abs(h - this.bodyH) * slack + 1, this.bodyH));
     this.animating = true;
     this.animStartedAt = Date.now();
     this.syncFrame();
@@ -1191,7 +1195,7 @@ export default class NotchIsland extends View {
       )
         return;
       this.expanded = true;
-      this.applyTarget(330, 0.7);
+      this.applyTarget(360, 0.92);
       c.notify();
     });
   }
@@ -2266,13 +2270,17 @@ export default class NotchIsland extends View {
       .child(row);
   }
 
-  listEl(w, reveal) {
+  // layoutW is the expanded panel width; the rows keep that width and are
+  // centered on the current body (`w`), so while the shape's width springs
+  // they are revealed by the clip instead of sliding left and right with the
+  // moving edges. At rest w === layoutW and nothing changes.
+  listEl(layoutW, w, reveal) {
     const d = this.dims;
     const s = d.s;
     const p = this.pal;
     const top = d.barH + 2 * s;
-    const x = 12 * s;
-    const rw = w - 24 * s;
+    const x = (w - layoutW) / 2 + 12 * s;
+    const rw = layoutW - 24 * s;
     const rowH = 25 * s;
     const rowGap = 2 * s;
     const list = this.sorted;
@@ -2342,16 +2350,19 @@ export default class NotchIsland extends View {
     return wrap;
   }
 
-  buttons(w, alpha) {
+  // Like listEl: positions are in the fixed expanded width (layoutW), centered
+  // on the body (`w`), so the buttons stay put while the width springs.
+  buttons(layoutW, w, alpha) {
     const s = this.dims.s;
     const p = this.pal;
     const size = 18 * s;
+    const x0 = (w - layoutW) / 2;
     const btn = (id, icon, color, hoverColor, right, action) =>
       div()
         .id(id)
         .absolute()
         .top(6 * s)
-        .left(right ? w - 12 * s - size : 12 * s)
+        .left(right ? x0 + layoutW - 12 * s - size : x0 + 12 * s)
         .size(size)
         .rounded(5 * s)
         .opacity(alpha)
@@ -2609,11 +2620,11 @@ export default class NotchIsland extends View {
       if (expandedAlpha > 0.01) body.child(this.header(d.ew, true, expandedAlpha));
     }
     if (!notice && expandedLook && reveal > 0.02) {
-      body.child(this.listEl(w, reveal));
+      body.child(this.listEl(d.ew, w, reveal));
     }
     if (expandedLook) {
       const buttonAlpha = smoothstep(0.5, 0.85, pc);
-      if (buttonAlpha > 0.01) for (const b of this.buttons(w, buttonAlpha)) body.child(b);
+      if (buttonAlpha > 0.01) for (const b of this.buttons(d.ew, w, buttonAlpha)) body.child(b);
     }
     if (notice) {
       if (isDetail) {
