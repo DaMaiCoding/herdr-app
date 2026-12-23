@@ -1,7 +1,7 @@
 //! The Windows notification area (system tray) icon. Closing Herdr's main
 //! window hides it there instead of quitting: terminals in `hc`, mods and
 //! their windows (the notch) keep running. The tray icon's menu brings the
-//! window back, restarts Herdr, or closes it for real.
+//! window back, restarts Herdr, or exits it for real.
 
 use gpui::Window;
 
@@ -58,7 +58,8 @@ mod imp {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
         GWLP_HINSTANCE, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
-        IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR, MF_STRING, MSG, PostMessageW,
+        IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+        MSG, PostMessageW,
         PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
         ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
         WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
@@ -158,11 +159,14 @@ mod imp {
         if menu.is_null() {
             return;
         }
-        let show = wide("显示 Herdr");
+        let version = wide(&format!("Herdr {}", env!("CARGO_PKG_VERSION")));
+        let show = wide("打开 Herdr");
         let restart = wide("重启 Herdr");
-        let close = wide("关闭 Herdr");
+        let close = wide("退出 Herdr");
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
+            AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, version.as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING, ID_SHOW, show.as_ptr());
             AppendMenuW(menu, MF_STRING, ID_RESTART, restart.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
