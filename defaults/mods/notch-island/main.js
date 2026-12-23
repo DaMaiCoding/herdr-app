@@ -515,6 +515,15 @@ export default class NotchIsland extends View {
     this.statusMap = null;
     this.sorted = [];
     this.shapeCache = new Map();
+    // The spinner ring is drawn by nested views of its own (created below), so
+    // a spin tick only rebuilds those tiny ring views and never the whole
+    // island (13 shadow paths, fill, rim, header). ringViews is the pool of
+    // ring entities (one per working agent per header layout), ringCursor the
+    // next free slot while a render hands them out, and ringMounted the ones
+    // the last render showed: the spin ticks notify exactly those.
+    this.ringViews = [];
+    this.ringMounted = [];
+    this.ringCursor = 0;
 
     // Config and frame state.
     this.cfg = normalizeConfig({});
@@ -569,6 +578,23 @@ export default class NotchIsland extends View {
     this.syncFrame();
     this.refreshDisplays();
     this.startNotifyFeed(cx);
+    // A retained nested view per ring slot: cx.notify(ring) rebuilds only that
+    // ring's description (a 11x11 box with a few stroked arcs), where notifying
+    // the island rebuilt every shadow/fill path on every spinner frame.
+    {
+      const owner = this;
+      class SpinRing extends View {
+        render() {
+          return owner.ringEl();
+        }
+      }
+      const slots = 2 * Math.max(2, this.cfg.max_icons || 3);
+      try {
+        for (let i = 0; i < slots; i++) this.ringViews.push(cx.new(SpinRing));
+      } catch {
+        this.ringViews = [];
+      }
+    }
     this.loop(cx);
   }
 
@@ -1708,8 +1734,8 @@ export default class NotchIsland extends View {
   }
 
   // ---- live data -----------------------------------------------------------
-  pollAgents(notify) {
-    const list = agents() ?? [];
+  pollAgents(notify, list) {
+    list = list ?? agents() ?? [];
     const next = new Map(list.filter((a) => a.address).map((a) => [a.address, a.status]));
     let dirty = false;
     // Like the companion's process_status(): state changes raise notices only
@@ -1734,7 +1760,20 @@ export default class NotchIsland extends View {
         }
       }
     }
+    // The header (icons, rings, +N) follows the agent list. The old spin tick
+    // rebuilt the whole island every 25 ms, which hid this; now a change in the
+    // list is what asks for that rebuild.
+    const prev = this.statusMap;
     this.statusMap = next;
+    if (prev && prev.size !== next.size) dirty = true;
+    else if (prev) {
+      for (const [addr, st] of next) {
+        if (prev.get(addr) !== st) {
+          dirty = true;
+          break;
+        }
+      }
+    }
     return dirty;
   }
 
@@ -1904,10 +1943,13 @@ export default class NotchIsland extends View {
         const now = wake;
         last = now;
         let dirty = false;
+        let ringDirty = false;
+        let spinning = false;
         try {
           // Shown while Herdr is hidden (or always_show); a pending notice or
           // the settings panel pulls it out while Herdr is visible.
           const herdrHidden = this.herdrHidden();
+          const list = agents() ?? [];
           const want = herdrHidden || !!this.notice || this.queue.length > 0 || this.settingsOpen;
           if (want === this.hidden) {
             this.setShown(want);
@@ -1922,12 +1964,14 @@ export default class NotchIsland extends View {
               this.stepAnim(dt);
               dirty = true;
             }
-            if (this.spinning()) {
+            spinning = !this.notice && list.some((a) => a.status === "working");
+            if (spinning) {
+              // Only the ring views move; the island's own description is unchanged.
               this.spin = (this.spin + 4.5833 * dt) % TAU;
-              dirty = true;
+              ringDirty = true;
             }
           }
-          if (this.pollAgents(herdrHidden)) dirty = true;
+          if (this.pollAgents(herdrHidden, list)) dirty = true;
           if (now >= this.nextNotifyPoll) {
             this.nextNotifyPoll = now + (this.hidden ? 1200 : 700);
             this.pollNotifyFiles();
@@ -1941,7 +1985,7 @@ export default class NotchIsland extends View {
             this.checkSettingsOutsideClick(cx);
           } else if (!this.hidden && !this.settingsOpen) {
             // The expanded panel's height follows the session count.
-            const wantH = this.expanded && !this.notice ? this.expandedHeight((agents() ?? []).length) : null;
+            const wantH = this.expanded && !this.notice ? this.expandedHeight(list.length) : null;
             if (wantH !== null && Math.abs(wantH - this.targetH) > 0.1) {
               this.applyTarget(this.k, this.zeta);
               dirty = true;
@@ -1971,6 +2015,13 @@ export default class NotchIsland extends View {
             break;
           }
         }
+        if (ringDirty) {
+          try {
+            for (const r of this.ringMounted) cx.notify(r);
+          } catch {
+            break;
+          }
+        }
         // Pace the next tick: while animating, aim for one ~60 Hz period and
         // subtract the time this tick already spent. The requested sleep stays
         // below the 15.6 ms Windows timer tick: asking for 16 ms crosses two
@@ -1982,9 +2033,11 @@ export default class NotchIsland extends View {
             ? 12
             : this.settingsOpen
               ? 50
-              : this.spinning() || this.notice
-                ? 25
-                : 100;
+              : spinning
+                ? 33
+                : this.notice
+                  ? 25
+                  : 100;
         const spent = Date.now() - wake;
         wait = busyAfter ? Math.max(2, frameMs - spent) : frameMs;
       }
@@ -2104,7 +2157,7 @@ export default class NotchIsland extends View {
     const lw = 2 * s;
     const rr = r - lw / 2;
     const span = TAU * 0.9;
-    const steps = 36;
+    const steps = 24;
     const box = div().w(r * 2).h(r * 2).flex_none().relative();
     const pt = (a) => [r + rr * Math.cos(a), r + rr * Math.sin(a)];
     // The companion's round caps overlapped, building the tail alpha up from
@@ -2182,7 +2235,16 @@ export default class NotchIsland extends View {
     if (showIcons) {
       for (const a of list.slice(0, shown)) {
         const g = h_flex().items_center().gap(iconGap).flex_none().child(this.iconEl(a, iconSize));
-        if (a.status === "working") g.child(this.ringEl());
+        if (a.status === "working") {
+          const slot = this.ringCursor++;
+          const ring = this.ringViews?.[slot];
+          if (ring) {
+            this.ringMounted.push(ring);
+            g.child(ring);
+          } else {
+            g.child(this.ringEl());
+          }
+        }
         row.child(g);
       }
       if (plusText) {
@@ -2498,6 +2560,8 @@ export default class NotchIsland extends View {
   }
 
   island(id) {
+    this.ringCursor = 0;
+    this.ringMounted = [];
     const sorted = sortAgents(agents() ?? []);
     this.sorted = sorted;
     const d = this.dims;
