@@ -4945,6 +4945,33 @@ impl AppWindow {
         self.publish_mod_windows(cx);
     }
 
+    fn set_mod_window_region(&mut self, id: &str, region: Value, cx: &mut Context<Self>) {
+        let Some(entry) = self.mod_windows.get_mut(id) else { return };
+        let parsed = crate::mod_window::parse_region(&region);
+        let scale = entry.screen.scale;
+        let handle = entry.handle;
+        #[cfg(windows)]
+        {
+            match handle.update(cx, |_, window, _cx| crate::mod_window::native_frame_target(window)) {
+                Ok(Some(native)) => {
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            crate::mod_window::apply_region(native, parsed, scale);
+                        })
+                        .detach();
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.mod_windows.remove(id);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (parsed, scale, handle);
+        }
+    }
+
     fn publish_mod_windows(&self, cx: &mut Context<Self>) {
         let list: Vec<Value> = self.mod_windows.values().map(|window| window.json()).collect();
         if mods::publish_windows(Value::Array(list)) {
@@ -4999,6 +5026,7 @@ impl AppWindow {
             Request::OpenWindow { id, spec } => self.open_mod_window(id, spec, window, cx),
             Request::CloseWindow { id } => self.close_mod_window(&id, cx),
             Request::SetWindowFrame { id, frame } => self.set_mod_window_frame(&id, frame, cx),
+            Request::SetWindowRegion { id, region } => self.set_mod_window_region(&id, region, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SystemNotify(notification) => cx.show_system_notification(notification),

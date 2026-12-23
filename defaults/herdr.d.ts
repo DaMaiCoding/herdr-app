@@ -437,6 +437,11 @@ export function setWindowFrame(id: string, frame: { x?: number; y?: number; widt
  *  again when your mod starts. Call it when the title changes, not on every render. */
 export function setWindowTitle(title: string | null): null;
 
+/** Clips a mod window to a rectangle in logical pixels from its top-left, or clears the
+ *  clip with `null`. Windows clips drawing and mouse hit-testing to the region; elsewhere
+ *  this is a no-op. */
+export function setWindowRegion(id: string, region: { x: number; y: number; width: number; height: number } | null): null;
+
 /** Sets the badge on the app's icon: the red label on the macOS Dock icon, e.g. how many agents
  *  need you. The last call wins, whichever mod made it; null or "" clears it. Other platforms
  *  ignore it for now. It doesn't outlive the app, so set it again when your mod starts. Call it

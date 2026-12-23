@@ -501,6 +501,7 @@ export default class NotchIsland extends View {
     this.envH = 30;
     this.animStartedAt = 0;
     this.lastFrameKey = "";
+    this.regionKey = "";
     this.loopWake = null;
     this.redrawCtx = null;
     this.redrawPending = false;
@@ -601,11 +602,27 @@ export default class NotchIsland extends View {
   open() {
     return openWindow({
       mod: MOD,
-      width: this.dims.cw + this.marginX() * 2,
-      height: this.dims.ch,
+      width: this.baseEnvW() + this.marginX() * 2,
+      height: this.baseEnvH() + this.shadowPad(),
       y: 0,
       noActivate: true,
     });
+  }
+
+  // The native window keeps one fixed size: the largest shape the island can
+  // take (expanded panel, notices), so expanding or collapsing never resizes
+  // or re-centers the OS window at the end of an animation. What is visible
+  // and clickable is clipped to the current shape by syncRegion().
+  baseEnvW() {
+    const d = this.dims;
+    const s = d.s;
+    return Math.max(d.cw, d.ew, 300 * s, d.nw + 36 * s);
+  }
+
+  baseEnvH() {
+    const d = this.dims;
+    const s = d.s;
+    return Math.max(d.ch, d.nh, this.expandedHeight(this.cfg.max_agents), 420 * s);
   }
 
   screen() {
@@ -711,6 +728,31 @@ export default class NotchIsland extends View {
   }
   shadowPad() {
     return 20 * this.dims.s;
+  }
+
+  // Clips the fixed-size native window to the shape currently drawn. Without
+  // it the transparent area of the fixed window would swallow clicks meant
+  // for whatever is behind it (and during an animation the whole window has
+  // to stay open so the growing/shrinking body is not cut off).
+  syncRegion() {
+    if (!this.winId) return;
+    let key = "full";
+    let region = null;
+    if (!this.hidden && !this.settingsOpen && !this.animating) {
+      const margin = this.marginX();
+      const pad = this.shadowPad();
+      const bx = this.bodyLeft();
+      const x = Math.round((bx - margin) * 100) / 100;
+      const w = Math.round((this.bodyW + margin * 2) * 100) / 100;
+      const h = Math.round((this.bodyH + pad) * 100) / 100;
+      key = `${x},${w},${h}`;
+      region = { x, y: 0, width: w, height: h };
+    }
+    if (key === this.regionKey) return;
+    this.regionKey = key;
+    try {
+      if (typeof herdrHost.setWindowRegion === "function") herdrHost.setWindowRegion(this.winId, region);
+    } catch {}
   }
   dockThreshold() {
     return this.dims.gap + 26 * this.dims.s;
@@ -899,8 +941,8 @@ export default class NotchIsland extends View {
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
     this.targetH = this.dims.ch;
-    this.envW = this.dims.cw;
-    this.envH = this.dims.ch;
+    this.envW = this.baseEnvW();
+    this.envH = this.baseEnvH();
     if (show) {
       this.hidden = false;
       this.maybeRefreshDisplays();
@@ -987,22 +1029,14 @@ export default class NotchIsland extends View {
       this.frameW = SW;
       this.frameH = SH;
       this.sendFrame(this.settingsX, this.settingsY, SW, SH);
+      this.syncRegion();
       return;
     }
-    // During an animation the native window keeps the largest size the shape
-    // needs (now, its target and a little overshoot room), so its size only
-    // changes once at the start and once at the settle — never every frame.
-    // Resizing the window per frame forces the renderer to rebuild its surface
-    // each time, which is what made expand/collapse look choppy.
-    if (this.animating) {
-      const ew = Math.max(this.envW, Math.ceil(Math.max(this.bodyW, this.targetW)));
-      const eh = Math.max(this.envH, Math.ceil(Math.max(this.bodyH, this.targetH)));
-      this.envW = ew;
-      this.envH = eh;
-    } else if (!this.snapAnim) {
-      this.envW = this.bodyW;
-      this.envH = this.bodyH;
-    }
+    // One fixed envelope for every normal state: the window never resizes or
+    // moves because the shape grew or shrank, so nothing shifts at settle.
+    // The body is centered in it; syncRegion() clips the unused margins.
+    this.envW = this.baseEnvW();
+    this.envH = this.baseEnvH();
     const margin = this.marginX();
     const pad = this.shadowPad();
     const w = this.envW + margin * 2;
@@ -1015,6 +1049,7 @@ export default class NotchIsland extends View {
       this.frameX = fx;
       this.frameY = fy;
       this.sendFrame(fx, fy, w, h);
+      this.syncRegion();
       return;
     }
     // Docked: top-center of the display the island belongs to. "notch"
@@ -1026,6 +1061,7 @@ export default class NotchIsland extends View {
     this.frameX = fx;
     this.frameY = fy;
     this.sendFrame(fx, fy, w, h);
+    this.syncRegion();
   }
 
   expandedHeight(count) {
@@ -1060,8 +1096,6 @@ export default class NotchIsland extends View {
       this.animating = false;
       this.velW = 0;
       this.velH = 0;
-      this.envW = w;
-      this.envH = h;
       this.syncFrame();
       return;
     }
@@ -1076,20 +1110,9 @@ export default class NotchIsland extends View {
       this.velW = 0;
       this.velH = 0;
       this.animating = false;
-      this.envW = w;
-      this.envH = h;
       this.syncFrame();
       return;
     }
-    // Size the animation envelope for the whole transition up front, with
-    // just enough slack for this spring's overshoot so the window never has to
-    // grow again mid-animation. A tight envelope also keeps the settle resize
-    // small: a 6% slack on the wide expand left a visible extra margin to
-    // collapse afterwards.
-    const over = zeta < 0.999 ? Math.exp((-Math.PI * zeta) / Math.sqrt(1 - zeta * zeta)) : 0;
-    const slack = Math.min(0.1, over + 0.012);
-    this.envW = Math.ceil(Math.max(this.envW, w + Math.abs(w - this.bodyW) * slack + 1, this.bodyW));
-    this.envH = Math.ceil(Math.max(this.envH, h + Math.abs(h - this.bodyH) * slack + 1, this.bodyH));
     this.animating = true;
     this.animStartedAt = Date.now();
     this.syncFrame();
@@ -1574,8 +1597,8 @@ export default class NotchIsland extends View {
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
     this.targetH = this.dims.ch;
-    this.envW = this.dims.cw;
-    this.envH = this.dims.ch;
+    this.envW = this.baseEnvW();
+    this.envH = this.baseEnvH();
     this.velW = 0;
     this.velH = 0;
     this.animating = false;

@@ -265,6 +265,27 @@ pub fn moved(placement: Placement, screen: &Screen, from: Frame, change: &FrameC
     Frame { x: round2(x), y: round2(y), width: round2(width), height: round2(height) }
 }
 
+/// A clip rectangle for `herdr.setWindowRegion`: logical pixels from the
+/// window's top-left; None clears the clip.
+pub fn parse_region(v: &Value) -> Option<(f32, f32, f32, f32)> {
+    let o = v.as_object()?;
+    let x = number(o.get("x"))?;
+    let y = number(o.get("y"))?;
+    let width = number(o.get("width"))?;
+    let height = number(o.get("height"))?;
+    (width > 0.0 && height > 0.0).then_some((x, y, width, height))
+}
+
+/// Windows: clips the window (drawing and mouse hit-testing) to a rectangle
+/// relative to its top-left, or restores the full window for None.
+#[cfg(windows)]
+pub fn apply_region(handle: isize, region: Option<(f32, f32, f32, f32)>, scale: f32) {
+    win::apply_region_handle(handle, region, scale);
+}
+
+#[cfg(not(windows))]
+pub fn apply_region(_handle: isize, _region: Option<(f32, f32, f32, f32)>, _scale: f32) {}
+
 /// The opening bounds in GPUI's logical screen coordinates.
 pub fn absolute_bounds(screen: &Screen, frame: &Frame) -> Bounds<Pixels> {
     Bounds {
@@ -429,6 +450,32 @@ mod win {
                 flags |= SWP_FRAMECHANGED;
             }
             SetWindowPos(hwnd, after, x, y, width, height, flags);
+        }
+    }
+
+    pub(super) fn apply_region_handle(handle: isize, region: Option<(f32, f32, f32, f32)>, scale: f32) {
+        use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SetWindowRgn;
+        let hwnd = handle as HWND;
+        if unsafe { IsWindow(hwnd) } == 0 {
+            return;
+        }
+        match region {
+            None => unsafe {
+                SetWindowRgn(hwnd, std::ptr::null_mut(), 1);
+            },
+            Some((x, y, width, height)) => {
+                let l = (x * scale).round() as i32;
+                let t = (y * scale).round() as i32;
+                let r = l + ((width * scale).round() as i32).max(1);
+                let b = t + ((height * scale).round() as i32).max(1);
+                let rgn = unsafe { CreateRectRgn(l, t, r, b) };
+                if !rgn.is_null() && unsafe { SetWindowRgn(hwnd, rgn, 1) } == 0 {
+                    unsafe {
+                        DeleteObject(rgn);
+                    }
+                }
+            }
         }
     }
 }

@@ -553,6 +553,9 @@ pub enum Request {
     CloseWindow { id: String },
     /// Moves or resizes a mod window: `{ x?, y?, width?, height? }`.
     SetWindowFrame { id: String, frame: Value },
+    /// Clips a mod window to a rectangle `{ x, y, width, height }` in logical
+    /// pixels from its top-left; null clears the clip.
+    SetWindowRegion { id: String, region: Value },
     /// The OS window's title; `None` restores the default.
     SetWindowTitle(Option<String>),
     /// The app icon's badge (the Dock on macOS); `None` clears it.
@@ -1704,6 +1707,12 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             let id = a.string(0)?.to_owned();
             let frame = from_host(a.value(1)?);
             request(Request::SetWindowFrame { id, frame });
+            Ok(HostValue::Null)
+        })
+        .function("setWindowRegion", |a| {
+            let id = a.string(0)?.to_owned();
+            let region = a.get(1).map(from_host).unwrap_or(Value::Null);
+            request(Request::SetWindowRegion { id, region });
             Ok(HostValue::Null)
         })
         .function("notify", |a| {
