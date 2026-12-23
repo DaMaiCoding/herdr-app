@@ -2511,11 +2511,14 @@ export default class NotchIsland extends View {
     const gap = compact ? 6 * s : 10;
     const textW = Math.max(20, dotCx - haloR - gap - tx);
     const line = n.title || n.body || "";
+    // Center the icon box on the badge anchor (the old /2 on the compact size
+    // put the 18px icon 4.5px right and 4.5px below the text).
+    const iconSize = compact ? 18 * s : 22;
     const left = div()
       .absolute()
-      .left(badgeCx - (compact ? 9 * s : 22) / 2)
-      .top(badgeCy - (compact ? 9 * s : 22) / 2)
-      .child(image(noticeIcon(n)).size(compact ? 18 * s : 22).flex_none());
+      .left(badgeCx - iconSize / 2)
+      .top(badgeCy - iconSize / 2)
+      .child(image(noticeIcon(n)).size(iconSize).flex_none());
     const halo = div()
       .absolute()
       .left(dotCx - haloR)
@@ -2541,15 +2544,16 @@ export default class NotchIsland extends View {
         .w(textW)
         .flex()
         .items_center()
-        .justify_center()
         .overflow_hidden()
         .child(
           div()
+            .w(textW)
             .text_size(titleFs)
             .font_bold()
             .text_color(p.fg)
             .whitespace_nowrap()
             .overflow_hidden()
+            .text_ellipsis()
             .child(line),
         ),
       halo,
@@ -2579,6 +2583,8 @@ export default class NotchIsland extends View {
           .font_bold()
           .text_color(p.fg)
           .whitespace_nowrap()
+          .overflow_hidden()
+          .text_ellipsis()
           .child(line),
       );
     });
@@ -2595,6 +2601,8 @@ export default class NotchIsland extends View {
             .line_height(`${(layout.bodyFs * ND_BODY_LH).toFixed(1)}px`)
             .text_color(p.dim)
             .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
             .child(line),
         );
       });
