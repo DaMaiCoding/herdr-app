@@ -493,6 +493,7 @@ export default class NotchIsland extends View {
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
+    this.tween = null;
     // The window's body-area envelope (logical px). While an animation runs
     // the native window stays at this size instead of being resized on every
     // frame: it grows once when the animation starts and shrinks once when it
@@ -818,7 +819,7 @@ export default class NotchIsland extends View {
       if (this.noticeDetail) this.noticeLayout = this.buildNoticeDetail(this.notice);
       this.applyTarget(320, 0.78);
     } else if (this.expanded) {
-      this.applyTarget(330, 0.7);
+      this.applyTween(300);
     } else if (Math.abs(this.bodyW - this.dims.cw) > 0.05 || Math.abs(this.bodyH - this.dims.ch) > 0.05) {
       this.applyTarget(340, 0.88);
     } else {
@@ -935,6 +936,7 @@ export default class NotchIsland extends View {
     this.settingsDrag = null;
     this.snapAnim = null;
     this.animating = false;
+    this.tween = null;
     this.velW = 0;
     this.velH = 0;
     this.bodyW = this.dims.cw;
@@ -1071,7 +1073,7 @@ export default class NotchIsland extends View {
     return d.barH + 2 * d.s + rows * 27 * d.s + extra + 26 * d.s;
   }
 
-  applyTarget(k, zeta) {
+  targetSize() {
     let w = this.dims.cw;
     let h = this.dims.ch;
     if (this.notice) {
@@ -1086,10 +1088,16 @@ export default class NotchIsland extends View {
       w = this.dims.ew;
       h = this.expandedHeight((agents() ?? []).length);
     }
+    return { w, h };
+  }
+
+  applyTarget(k, zeta) {
+    const { w, h } = this.targetSize();
     this.targetW = w;
     this.targetH = h;
     this.k = k;
     this.zeta = zeta;
+    this.tween = null;
     if (!this.cfg.animation) {
       this.bodyW = w;
       this.bodyH = h;
@@ -1119,7 +1127,67 @@ export default class NotchIsland extends View {
     this.wakeLoop();
   }
 
+  // Expand/collapse use the same 300 ms cubic ease-out as the original
+  // standalone notch app: fast start, smoothly decelerating, no overshoot.
+  // The native window stays fixed and unclipped while it runs; the region
+  // clip is applied again once the tween settles.
+  applyTween(duration = 300) {
+    const { w, h } = this.targetSize();
+    this.targetW = w;
+    this.targetH = h;
+    this.tween = null;
+    if (!this.cfg.animation) {
+      this.bodyW = w;
+      this.bodyH = h;
+      this.animating = false;
+      this.velW = 0;
+      this.velH = 0;
+      this.syncFrame();
+      return;
+    }
+    if (Math.abs(this.bodyW - w) < 0.06 && Math.abs(this.bodyH - h) < 0.06) {
+      this.bodyW = w;
+      this.bodyH = h;
+      this.velW = 0;
+      this.velH = 0;
+      this.animating = false;
+      this.syncFrame();
+      return;
+    }
+    this.tween = {
+      fromW: this.bodyW,
+      fromH: this.bodyH,
+      toW: w,
+      toH: h,
+      duration,
+    };
+    this.velW = 0;
+    this.velH = 0;
+    this.animating = true;
+    this.animStartedAt = Date.now();
+    this.syncFrame();
+    this.wakeLoop();
+  }
+
   stepAnim(dt) {
+    if (this.tween) {
+      const a = this.tween;
+      const t = clamp((Date.now() - this.animStartedAt) / Math.max(1, a.duration), 0, 1);
+      const e = 1 - Math.pow(1 - t, 3);
+      this.bodyW = a.fromW + (a.toW - a.fromW) * e;
+      this.bodyH = a.fromH + (a.toH - a.fromH) * e;
+      this.velW = 0;
+      this.velH = 0;
+      if (t >= 1) {
+        this.bodyW = a.toW;
+        this.bodyH = a.toH;
+        this.animating = false;
+        this.tween = null;
+        this.animStartedAt = Date.now();
+      }
+      this.syncFrame();
+      return;
+    }
     const steps = dt > 0.024 ? 2 : 1;
     const sub = dt / steps;
     let w = this.bodyW;
@@ -1218,7 +1286,7 @@ export default class NotchIsland extends View {
       )
         return;
       this.expanded = true;
-      this.applyTarget(360, 0.92);
+      this.applyTween(300);
       c.notify();
     });
   }
@@ -1246,7 +1314,7 @@ export default class NotchIsland extends View {
         )
           return;
         this.expanded = false;
-        this.applyTarget(620, 1.0);
+        this.applyTween(300);
         c.notify();
       });
     }
@@ -1324,7 +1392,7 @@ export default class NotchIsland extends View {
       // Dropped near the top: collapse and snap into that display's notch.
       if (this.expanded) {
         this.expanded = false;
-        this.applyTarget(620, 1.0);
+        this.applyTween(300);
       }
       this.startSnap(home);
     } else {
@@ -1364,7 +1432,7 @@ export default class NotchIsland extends View {
     if (this.pinned && this.freePos) {
       if (this.expanded) {
         this.expanded = false;
-        this.applyTarget(620, 1.0);
+        this.applyTween(300);
       }
       this.startSnap();
     } else if (this.pinned && !this.freePos) {
@@ -1393,7 +1461,7 @@ export default class NotchIsland extends View {
     cx.stop_propagation();
     if (this.clickSuppressed()) return;
     this.expanded = false;
-    this.applyTarget(620, 1.0);
+    this.applyTween(300);
     this.openHerdr(cx, a.address);
     cx.notify();
   }
@@ -1569,6 +1637,7 @@ export default class NotchIsland extends View {
     this.noticeLayout = null;
     this.hoverEpoch++;
     this.animating = false;
+    this.tween = null;
     this.bodyW = this.dims.cw;
     this.bodyH = this.dims.ch;
     this.targetW = this.dims.cw;
@@ -1602,6 +1671,7 @@ export default class NotchIsland extends View {
     this.velW = 0;
     this.velH = 0;
     this.animating = false;
+    this.tween = null;
     if (this.pinned) {
       this.freePos = null;
       this.morphT = 1;
