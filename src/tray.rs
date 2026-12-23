@@ -59,8 +59,7 @@ mod imp {
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
         GWLP_HINSTANCE, GetCursorPos, GetMessageW, GetWindowLongPtrW, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
         IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_DISABLED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
-        MSG, PostMessageW,
-        PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        MSG, PostMessageW, BringWindowToTop, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
         ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_CONTEXTMENU,
         WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW,
     };
@@ -313,6 +312,10 @@ mod imp {
             if IsIconic(hwnd) != 0 {
                 ShowWindow(hwnd, SW_RESTORE);
             }
+            // Restoring is not enough: a background app's window opens behind
+            // the current foreground one unless it is raised and focused here.
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
         }
     }
 
