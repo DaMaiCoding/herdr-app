@@ -231,6 +231,13 @@ function iconInfo(a) {
   return { path, tint: !!p.tint, color, tile: color };
 }
 
+// A notice that belongs to an Agent shows its program icon; Herdr's own
+// notices (no agent, or no program icon) show the Herdr icon.
+const HERDR_ICON = "mods/notch-island/herdr.png";
+function noticeIcon(n) {
+  return n.agent && n.icon ? n.icon : HERDR_ICON;
+}
+
 // ---- config ----------------------------------------------------------------
 function normalizeConfig(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -1477,6 +1484,7 @@ export default class NotchIsland extends View {
       title: line,
       body: `${name} · ${where}`,
       level: status === "blocked" ? "attention" : "success",
+      agent: true,
       icon,
       terminal: a.address || "",
     };
@@ -1967,6 +1975,7 @@ export default class NotchIsland extends View {
         if (p.icon) out.icon = p.icon;
         else if (p.key) out.icon = `icons/${p.key}.svg`;
         if (a.title) out.title = a.title;
+        out.agent = true;
       }
     }
     // Herdr reports an agent's blocked toast as "error"; it is a warning that
@@ -2502,26 +2511,11 @@ export default class NotchIsland extends View {
     const gap = compact ? 6 * s : 10;
     const textW = Math.max(20, dotCx - haloR - gap - tx);
     const line = n.title || n.body || "";
-    const left = n.icon
-      ? div()
-          .absolute()
-          .left(badgeCx - (compact ? 9 * s : 22) / 2)
-          .top(badgeCy - (compact ? 9 * s : 22) / 2)
-          .child(image(n.icon).size(compact ? 18 * s : 22).flex_none())
-      : div()
-          .absolute()
-          .left(badgeCx - badgeR)
-          .top(badgeCy - badgeR)
-          .size(badgeR * 2)
-          .rounded(badgeR)
-          .bg(badgeCol)
-          .flex()
-          .items_center()
-          .justify_center()
-          .text_color("#FFFFFF")
-          .text_size(compact ? Math.max(10 * s, 9) : 13)
-          .font_bold()
-          .child(st.glyph);
+    const left = div()
+      .absolute()
+      .left(badgeCx - (compact ? 9 * s : 22) / 2)
+      .top(badgeCy - (compact ? 9 * s : 22) / 2)
+      .child(image(noticeIcon(n)).size(compact ? 18 * s : 22).flex_none());
     const halo = div()
       .absolute()
       .left(dotCx - haloR)
@@ -2568,30 +2562,11 @@ export default class NotchIsland extends View {
     const p = this.pal;
     const st = LEVEL[n.level] ?? LEVEL.info;
     const els = [];
-    // Left icon: the program icon, else a coloured badge (aligned with the
-    // first title line).
+    // Left icon: the Agent's program icon, else the Herdr icon (aligned with
+    // the first title line).
     const iconCy = layout.padTop + Math.max(layout.titleLh, layout.icon) / 2;
     const iconTop = iconCy - layout.icon / 2;
-    if (n.icon) {
-      els.push(div().absolute().left(layout.padX).top(iconTop).child(image(n.icon).size(layout.icon).flex_none()));
-    } else {
-      els.push(
-        div()
-          .absolute()
-          .left(layout.padX)
-          .top(iconTop)
-          .size(layout.icon)
-          .rounded(layout.icon / 2)
-          .bg(st.badge)
-          .flex()
-          .items_center()
-          .justify_center()
-          .text_color("#FFFFFF")
-          .text_size(Math.max(12 * s, 9))
-          .font_bold()
-          .child(st.glyph),
-      );
-    }
+    els.push(div().absolute().left(layout.padX).top(iconTop).child(image(noticeIcon(n)).size(layout.icon).flex_none()));
     layout.titleLines.forEach((line, i) => {
       els.push(
         div()
