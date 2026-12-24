@@ -3632,6 +3632,14 @@ impl AppWindow {
         );
         let launch = match name {
             "space.new" => {
+                // An empty space starts no terminal: dispatch makes it.
+                let empty = match args.get("empty") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or("space.new empty is true or false")?,
+                };
+                if empty {
+                    return Ok(None);
+                }
                 let (title, folder, argv, task) = tab_args();
                 let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
                 let machine = Self::owned(args, "machine").filter(|m| !m.is_empty());
@@ -3709,6 +3717,26 @@ impl AppWindow {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
+            "space.new" => {
+                // `empty: true` (prepare_launch skipped the terminal): a space with no tab,
+                // kept until a tab opens in it or space.close.
+                let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
+                let machine = Self::owned(a, "machine").filter(|m| !m.is_empty());
+                let on = machine.as_deref();
+                // The focused pane's folder only means something on its own machine.
+                let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
+                    .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
+                    .and_then(|a| self.cwds.get(&a).cloned());
+                let folder = Self::owned(a, "folder").or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+                let name = Self::arg(a, "name").unwrap_or_default().trim().to_owned();
+                let space = self.model.fresh_id_on("sp", on);
+                if focus { self.model.add_empty_space(&space, &name, &folder) }
+                else { self.model.add_empty_space_unshown(&space, &name, &folder) }
+                if let Some(new_space) = self.model.space_mut(&space) {
+                    new_space.machine = machine;
+                }
+                self.answer(Ok(json!({ "space": space })));
+            }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
@@ -3761,14 +3789,11 @@ impl AppWindow {
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
-                    let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                if self.model.space_of(&id).is_none() {
+                    return self.fail(format!("no tab {id:?}"));
                 }
-                let (addrs, _) = self.model.remove_tab(&id);
+                // The last tab leaves its space empty; space.close is what closes a space.
+                let addrs = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
             "tab.rename" => {
@@ -5786,11 +5811,20 @@ impl AppWindow {
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
-                            );
+                        // A space with no tabs stays open: say how to open one in it, not that no space is open.
+                        let empty_space = self.model.active_space().is_some();
+                        let (title, hint): (&str, String) = if empty_space {
+                            let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "tab.new")
+                                .map_or_else(|| "Open a tab in this space from the tab bar.".into(), |(_, key, _)| format!("Press {} to open a tab.", crate::keys::shortcut_label(&key)));
+                            ("No tabs in this space", hint)
+                        } else {
+                            let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
+                                .map_or_else(
+                                    || "A space keeps a folder, its terminals, and its agents together.".into(),
+                                    |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                );
+                            ("No space open", hint)
+                        };
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
@@ -5800,7 +5834,7 @@ impl AppWindow {
                                 .p(settings::z(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
                                 .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
+                                    .text_color(c("foreground")).child(title))
                                 .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
