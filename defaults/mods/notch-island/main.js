@@ -2499,46 +2499,43 @@ export default class NotchIsland extends View {
     const p = this.pal;
     const compact = h < 38 * s;
     const st = LEVEL[n.level] ?? LEVEL.info;
-    const badgeCol = st.badge;
     const badgeR = (compact ? 10 : 13) * s;
     const badgeCx = (compact ? 8 * s : 10) + badgeR;
     const badgeCy = h / 2;
-    const dotR = (compact ? 3.6 : 4.5) * s;
-    const haloR = dotR * 1.9;
-    const dotRight = compact ? 9 * s : 12;
-    const dotCx = w - dotRight - haloR;
     const line = n.title || n.body || "";
     // Center the icon box on the badge anchor (the old /2 on the compact size
     // put the 18px icon 4.5px right and 4.5px below the text).
     const iconSize = compact ? 18 * s : 22;
     const iconPath = noticeIcon(n);
     // herdr.png has a 10% transparent margin on each side; measure the text
-    // gap from its visible edge so it matches the gap to the status dot.
+    // gap from its visible edge so it matches the gap to the status label.
     const iconRight = badgeCx + iconSize / 2 - (iconPath === HERDR_ICON ? iconSize * 0.1 : 0);
     const gap = compact ? 6 * s : 10;
-    // Text sits centered in the space between the icon and the dot, with the
-    // same gap on both sides, so long titles truncate evenly.
+    // The level is shown as a right-aligned label, like the session rows'
+    // status text, instead of a status dot.
+    const statusFs = Math.max(10 * s, 8);
+    const statusRight = compact ? 12 * s : 14;
+    const statusW = textWidth(st.label, statusFs, false);
+    // Text sits centered in the space between the icon and the status label,
+    // with the same gap on both sides, so long titles truncate evenly.
     const tx = iconRight + gap;
-    const textW = Math.max(20, dotCx - dotR - gap - tx);
+    const textW = Math.max(20, w - statusRight - statusW - gap - tx);
     const left = div()
       .absolute()
       .left(badgeCx - iconSize / 2)
       .top(badgeCy - iconSize / 2)
       .child(image(iconPath).size(iconSize).flex_none());
-    const halo = div()
+    const status = div()
       .absolute()
-      .left(dotCx - haloR)
-      .top(badgeCy - haloR)
-      .size(haloR * 2)
-      .rounded(haloR)
-      .bg(badgeCol + "47");
-    const dot = div()
-      .absolute()
-      .left(dotCx - dotR)
-      .top(badgeCy - dotR)
-      .size(dotR * 2)
-      .rounded(dotR)
-      .bg(badgeCol);
+      .right(statusRight)
+      .top(0)
+      .h(h)
+      .flex()
+      .items_center()
+      .text_size(statusFs)
+      .text_color(st.badge)
+      .whitespace_nowrap()
+      .child(st.label);
     const titleFs = compact ? Math.max(10.5 * s, 9) : Math.max(13 * s, 10);
     return [
       left,
@@ -2563,8 +2560,7 @@ export default class NotchIsland extends View {
             .text_ellipsis()
             .child(line),
         ),
-      halo,
-      dot,
+      status,
     ];
   }
 
