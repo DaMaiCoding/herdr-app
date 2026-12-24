@@ -117,6 +117,20 @@ const LEVEL = {
   info: { badge: "#4AA8FF", glyph: "i", label: "提示" },
 };
 
+// Voice typing pill: the voice mod writes data/voice-state.json on every
+// update; the island shows it as a wide pill with a level meter and the
+// words so far, ahead of notices and hover expansion.
+const VOICE_W = 420;
+const VOICE_H = 46;
+const VOICE_SPIN = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
+const VOICE_PHASES = {
+  starting: { label: "启动中", color: "#F5A524" },
+  listening: { label: "聆听中", color: "#E5484D" },
+  finishing: { label: "识别中", color: "#4AA8FF" },
+  done: { label: "已输入", color: "#30D158" },
+  error: { label: "失败", color: "#FF453A" },
+};
+
 const SETTINGS_DARK = {
   bg: "#19191B", top: "#1B1B1E", sidebar: "#1D1D20", line: "#2A2A2D", card: "#232326",
   fg: "#FFFFFF", muted: "#AFAFB5", hint: "#9A9AA2", divider: "#FFFFFF12",
@@ -380,6 +394,20 @@ function textWidth(text, size, bold) {
   for (const ch of Array.from(String(text))) w += charWidth(ch, size, bold);
   return w;
 }
+// Keep the end of a live preview visible: trim the oldest characters from the
+// front and mark the cut with an ellipsis (GPUI's own truncation cuts the tail).
+function fitTail(text, size, bold, maxW) {
+  const chars = Array.from(String(text ?? ""));
+  let w = 0;
+  let i = chars.length;
+  for (; i > 0; i--) {
+    const cw = charWidth(chars[i - 1], size, bold);
+    if (w + cw > maxW - size * 0.8) break;
+    w += cw;
+  }
+  if (i === 0) return chars.join("");
+  return `…${chars.slice(i).join("")}`;
+}
 // Break text to fit maxW: CJK per character, Latin preferably at spaces.
 function wrapNoticeText(text, size, bold, maxW) {
   const out = [];
@@ -520,6 +548,13 @@ export default class NotchIsland extends View {
     this.noticeLayout = null;
     this.noticeDeadline = 0;
     this.queue = [];
+    // Voice typing state, polled from data/voice-state.json (written by the
+    // voice mod): null when no take is running.
+    this.voice = null;
+    this.voicePath = "";
+    this.voiceNextAt = 0;
+    this.voiceReading = false;
+    this.voiceSig = "";
     this.statusMap = null;
     this.sorted = [];
     this.shapeCache = new Map();
@@ -546,6 +581,7 @@ export default class NotchIsland extends View {
     const home = appHome();
     this.cfgDir = `${home}/data/notch-island`;
     this.cfgPath = `${this.cfgDir}/config.json`;
+    this.voicePath = `${home}/data/voice-state.json`;
     this.legacyCfgPath = `${home}/data/herdr-notch/config.json`;
     this.cfgRaw = null;
     this.lastSaveAt = 0;
@@ -623,7 +659,7 @@ export default class NotchIsland extends View {
   baseEnvW() {
     const d = this.dims;
     const s = d.s;
-    return Math.max(d.cw, d.ew, 300 * s, d.nw + 36 * s);
+    return Math.max(d.cw, d.ew, VOICE_W * s, 300 * s, d.nw + 36 * s);
   }
 
   baseEnvH() {
@@ -677,7 +713,7 @@ export default class NotchIsland extends View {
     return mon.x + mon.width / 2;
   }
   dockTop(mon = this.dockDisplay()) {
-    return mon.y + (this.notice ? this.dims.gap : 0);
+    return mon.y + (this.notice || this.voice ? this.dims.gap : 0);
   }
   setDockDisplay(mon) {
     if (!mon || !mon.name || this.cfg.display === mon.name) return;
@@ -821,7 +857,9 @@ export default class NotchIsland extends View {
   onConfigChanged() {
     if (this.settingsOpen) return;
     // Keep the island's size in step with the new shape/scale/theme.
-    if (this.notice) {
+    if (this.voice) {
+      this.applyTween(240);
+    } else if (this.notice) {
       if (this.noticeDetail) this.noticeLayout = this.buildNoticeDetail(this.notice);
       this.applyTarget(320, 0.78);
     } else if (this.expanded) {
@@ -1065,7 +1103,7 @@ export default class NotchIsland extends View {
     // docked island freely on whichever display is selected.
     const mon = this.dockDisplay();
     const fx = mon.x + (mon.width - w) / 2;
-    const fy = mon.y + (this.notice ? this.dims.gap : 0);
+    const fy = mon.y + (this.notice || this.voice ? this.dims.gap : 0);
     this.frameX = fx;
     this.frameY = fy;
     this.sendFrame(fx, fy, w, h);
@@ -1082,7 +1120,10 @@ export default class NotchIsland extends View {
   targetSize() {
     let w = this.dims.cw;
     let h = this.dims.ch;
-    if (this.notice) {
+    if (this.voice) {
+      w = VOICE_W * this.dims.s;
+      h = VOICE_H * this.dims.s;
+    } else if (this.notice) {
       if (this.noticeDetail && this.noticeLayout) {
         w = this.noticeLayout.width;
         h = this.noticeLayout.height;
@@ -1272,7 +1313,7 @@ export default class NotchIsland extends View {
 
   // ---- hover ---------------------------------------------------------------
   scheduleHoverExpand(cx, extraDelay, epoch) {
-    if (this.hidden || this.settingsOpen || this.notice || this.expanded || this.dragging || this.press || this.snapAnim) return;
+    if (this.hidden || this.settingsOpen || this.notice || this.voice || this.expanded || this.dragging || this.press || this.snapAnim) return;
     const delay = this.cfg.hover_delay_ms + extraDelay;
     const id = this.winId;
     cx.spawn(async (c) => {
@@ -1283,6 +1324,7 @@ export default class NotchIsland extends View {
         this.hidden ||
         this.expanded ||
         this.notice ||
+        this.voice ||
         this.dragging ||
         this.press ||
         this.snapAnim ||
@@ -1328,7 +1370,7 @@ export default class NotchIsland extends View {
 
   // ---- drag / pin -----------------------------------------------------------
   islandDown(e, cx) {
-    if (this.settingsOpen || this.notice) return;
+    if (this.settingsOpen || this.notice || this.voice) return;
     if (this.pinned) return;
     this.maybeRefreshDisplays();
     const scrX = this.frameX + e.position.x;
@@ -1495,7 +1537,7 @@ export default class NotchIsland extends View {
 
   showNotice() {
     const n = this.queue.shift();
-    if (!n || this.notice || this.settingsOpen) return;
+    if (!n || this.notice || this.voice || this.settingsOpen) return;
     this.notice = n;
     this.noticeDetail = false;
     this.noticeLayout = null;
@@ -1685,9 +1727,14 @@ export default class NotchIsland extends View {
     }
     // Like the companion: closing the panel hides the notch again when Herdr
     // itself is on screen; otherwise it drops back to the island (any queued
-    // notice follows from the loop).
-    if (!this.herdrHidden()) {
+    // notice follows from the loop). A voice take in progress keeps it up.
+    if (!this.herdrHidden() && !this.voice) {
       this.setShown(false);
+      cx.notify();
+      return;
+    }
+    if (this.voice) {
+      this.applyTween(240);
       cx.notify();
       return;
     }
@@ -1838,6 +1885,68 @@ export default class NotchIsland extends View {
   }
 
   // ---- live data -----------------------------------------------------------
+  // ---- voice typing ---------------------------------------------------------
+  // Reads data/voice-state.json (written by the voice mod on every update).
+  // Fast while a take is running, slower at rest; a missing, idle or stale
+  // file means no take. A half-written file keeps the last good state.
+  async pollVoice(now) {
+    if (this.voiceReading || now < this.voiceNextAt) return false;
+    this.voiceReading = true;
+    let raw = null;
+    let missing = false;
+    try {
+      raw = await readFile(this.voicePath, "utf8");
+    } catch {
+      raw = null;
+      missing = true;
+    } finally {
+      this.voiceReading = false;
+    }
+    const at = Date.now();
+    let next = null;
+    if (raw) {
+      let j;
+      let parsed = true;
+      try {
+        j = JSON.parse(raw);
+      } catch {
+        parsed = false;
+      }
+      if (!parsed) {
+        next = this.voice && at - this.voice.ts <= 2500 ? this.voice : null;
+      } else if (!j || typeof j !== "object" || j.v !== 1) {
+        next = null;
+      } else {
+        const phase = String(j.phase ?? "");
+        const ts = Number(j.ts) || 0;
+        if (phase === "idle" || !Object.prototype.hasOwnProperty.call(VOICE_PHASES, phase) || at - ts > 2500 || ts - at > 60000) {
+          next = null;
+        } else {
+          const levels = Array.from({ length: 12 }, (_, i) => {
+            const v = Number(Array.isArray(j.levels) ? j.levels[i] : 0) || 0;
+            return Math.max(0, Math.min(1, v));
+          });
+          next = {
+            phase,
+            levels,
+            preview: String(j.preview ?? ""),
+            text: String(j.text ?? ""),
+            error: String(j.error ?? ""),
+            ts,
+          };
+        }
+      }
+    }
+    this.voiceNextAt = at + (next ? 45 : missing ? 250 : 120);
+    const sig = next
+      ? `${next.phase}|${next.error}|${next.preview}|${next.text}|${next.levels.map((v) => Math.round(v * 100)).join(",")}`
+      : "";
+    if (sig === this.voiceSig) return false;
+    this.voiceSig = sig;
+    this.voice = next;
+    return true;
+  }
+
   pollAgents(notify, list) {
     list = list ?? agents() ?? [];
     const next = new Map(list.filter((a) => a.address).map((a) => [a.address, a.status]));
@@ -2051,14 +2160,48 @@ export default class NotchIsland extends View {
         let ringDirty = false;
         let spinning = false;
         try {
-          // Shown while Herdr is hidden (or always_show); a pending notice or
-          // the settings panel pulls it out while Herdr is visible.
+          // Shown while Herdr is hidden (or always_show); a pending notice, a
+          // voice take or the settings panel pulls it out while Herdr is visible.
           const herdrHidden = this.herdrHidden();
           const list = agents() ?? [];
-          const want = herdrHidden || !!this.notice || this.queue.length > 0 || this.settingsOpen;
+          const prevVoiceOn = !!this.voice;
+          let voiceChanged = false;
+          try {
+            voiceChanged = await this.pollVoice(now);
+          } catch {}
+          if (voiceChanged) dirty = true;
+          const voiceOn = !!this.voice;
+          const want = herdrHidden || !!this.notice || voiceOn || this.queue.length > 0 || this.settingsOpen;
           if (want === this.hidden) {
             this.setShown(want);
             dirty = true;
+          }
+          if (voiceOn !== prevVoiceOn) {
+            if (voiceOn) {
+              // A take takes the island over: drop hover/notice/drag state and
+              // spring out to the wide voice pill.
+              this.hoverEpoch++;
+              this.expanded = false;
+              this.notice = null;
+              this.noticeDetail = false;
+              this.noticeLayout = null;
+              this.noticeDeadline = 0;
+              this.hoverToggle = null;
+              this.press = null;
+              this.dragging = false;
+              if (!this.hidden && !this.settingsOpen) this.applyTween(240);
+            } else if (!this.hidden && !this.settingsOpen) {
+              // The take ended: shrink back, and pick hover expansion up again
+              // if the pointer still rests on the island.
+              if (this.hovered && !this.expanded && !this.notice && this.herdrHidden()) {
+                const epoch = ++this.hoverEpoch;
+                this.scheduleHoverExpand(cx, 0, epoch);
+              }
+            }
+            dirty = true;
+          }
+          if (voiceOn && (this.voice.phase === "starting" || this.voice.phase === "finishing")) {
+            dirty = true; // spins the mic/status glyph even when the file text is unchanged
           }
           if (!this.hidden) {
             if (this.snapAnim) {
@@ -2069,7 +2212,7 @@ export default class NotchIsland extends View {
               this.stepAnim(dt);
               dirty = true;
             }
-            spinning = !this.notice && list.some((a) => a.status === "working");
+            spinning = !this.notice && !voiceOn && list.some((a) => a.status === "working");
             if (spinning) {
               // Only the ring views move; the island's own description is unchanged.
               this.spin = (this.spin + 4.5833 * dt) % TAU;
@@ -2090,7 +2233,7 @@ export default class NotchIsland extends View {
             this.checkSettingsOutsideClick(cx);
           } else if (!this.hidden && !this.settingsOpen) {
             // The expanded panel's height follows the session count.
-            const wantH = this.expanded && !this.notice ? this.expandedHeight(list.length) : null;
+            const wantH = this.expanded && !this.notice && !this.voice ? this.expandedHeight(list.length) : null;
             if (wantH !== null && Math.abs(wantH - this.targetH) > 0.1) {
               this.applyTarget(this.k, this.zeta);
               dirty = true;
@@ -2105,7 +2248,7 @@ export default class NotchIsland extends View {
                 this.dismissNotice(cx);
                 dirty = true;
               }
-            } else if (this.queue.length && !this.expanded && !this.animating && !this.hovered && !this.dragging && !this.press) {
+            } else if (this.queue.length && !this.voice && !this.expanded && !this.animating && !this.hovered && !this.dragging && !this.press) {
               this.showNotice();
               dirty = true;
             }
@@ -2133,16 +2276,18 @@ export default class NotchIsland extends View {
         // ticks and stretches every frame to ~31 ms (a visibly choppy 30 fps).
         const busyAfter = !this.hidden && (this.animating || this.snapAnim);
         const frameMs = this.hidden
-          ? 700
+          ? 150
           : busyAfter
             ? 12
             : this.settingsOpen
               ? 50
-              : spinning
-                ? 33
-                : this.notice
-                  ? 25
-                  : 100;
+              : this.voice
+                ? 45
+                : spinning
+                  ? 33
+                  : this.notice
+                    ? 25
+                    : 100;
         const spent = Date.now() - wake;
         wait = busyAfter ? Math.max(2, frameMs - spent) : frameMs;
       }
@@ -2641,6 +2786,101 @@ export default class NotchIsland extends View {
     return els;
   }
 
+  // The voice pill's contents: mic glyph, loudness meter (or phase glyph),
+  // the live preview / final text (tail kept in view) and a status label.
+  voiceEl(w, h, v) {
+    const s = this.dims.s;
+    const p = this.pal;
+    const phase = v.phase;
+    const info = VOICE_PHASES[phase] ?? VOICE_PHASES.starting;
+    const accent = info.color;
+    const iconSize = 18 * s;
+    const meterX = 36 * s;
+    const meterW = 58 * s;
+    const gap = 8 * s;
+    const right = 12 * s;
+    const statusFs = Math.max(10 * s, 8);
+    const statusW = textWidth(info.label, statusFs, false);
+    const tx = meterX + meterW + gap;
+    const textW = Math.max(20 * s, w - right - statusW - gap - tx);
+    const titleFs = Math.max(12 * s, 9.5);
+    const bars = phase === "starting" || phase === "listening";
+    let text = "";
+    if (phase === "listening") text = v.preview || "正在聆听…";
+    else if (phase === "starting") text = "正在启动麦克风…";
+    else if (phase === "finishing") text = v.preview || "识别中…";
+    else if (phase === "done") text = v.text || v.preview || "已输入";
+    else text = v.error || "语音输入失败";
+    text = text.replace(/\s+/g, " ").trim();
+    const fitted = fitTail(text, titleFs, true, Math.max(8, textW - 4 * s));
+    const dimText = phase === "starting" || (phase === "listening" && !v.preview) || (phase === "finishing" && !v.preview);
+    const textColor = phase === "error" ? accent : dimText ? p.dim : p.fg;
+
+    const els = [
+      div()
+        .absolute()
+        .left(12 * s)
+        .top((h - iconSize) / 2)
+        .size(iconSize)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg("mods/notch-island/mic.svg").size(iconSize).flex_none().text_color(accent)),
+    ];
+    if (bars) {
+      const meter = h_flex().absolute().left(meterX).top(0).h(h).w(meterW).gap(2 * s).items_center().justify_center();
+      for (let i = 0; i < 12; i++) {
+        const l = v.levels?.[i] ?? 0;
+        meter.child(div().id(`voice-bar-${i}`).w(3 * s).h((3 + Math.round(l * 17)) * s).rounded(1.5 * s).bg(accent));
+      }
+      els.push(meter);
+    } else {
+      const glyph = phase === "finishing" ? VOICE_SPIN[Math.floor(Date.now() / 80) % VOICE_SPIN.length] : phase === "error" ? "!" : "✓";
+      els.push(
+        div()
+          .absolute()
+          .left(meterX)
+          .top(0)
+          .w(meterW)
+          .h(h)
+          .flex()
+          .items_center()
+          .justify_center()
+          .text_size(Math.max(16 * s, 11))
+          .font_bold()
+          .text_color(accent)
+          .child(glyph),
+      );
+    }
+    els.push(
+      div()
+        .absolute()
+        .left(tx)
+        .top(0)
+        .w(textW)
+        .h(h)
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(div().text_size(titleFs).font_bold().text_color(textColor).whitespace_nowrap().child(fitted)),
+    );
+    els.push(
+      div()
+        .absolute()
+        .right(right)
+        .top(0)
+        .h(h)
+        .flex()
+        .items_center()
+        .text_size(statusFs)
+        .text_color(accent)
+        .whitespace_nowrap()
+        .child(info.label),
+    );
+    return els;
+  }
+
   island(id) {
     this.ringCursor = 0;
     this.ringMounted = [];
@@ -2653,12 +2893,14 @@ export default class NotchIsland extends View {
     const pad = this.shadowPad();
     const w = this.bodyW;
     const h = this.bodyH;
-    const notice = this.notice;
+    const voice = this.voice;
+    const notice = voice ? null : this.notice;
+    const pill = !!notice || !!voice;
     const isDetail = notice && this.noticeDetail && this.noticeLayout;
-    const pc = notice ? 0 : clamp((w - d.cw) / Math.max(1, d.ew - d.cw), 0, 1);
-    const morph = notice ? 0 : this.morphT;
-    const expandedLook = !notice && (this.expanded || pc > 0.35);
-    const reveal = !notice && (this.expanded || pc > 0) ? smoothstep(0.55, 0.92, pc) : 0;
+    const pc = pill ? 0 : clamp((w - d.cw) / Math.max(1, d.ew - d.cw), 0, 1);
+    const morph = pill ? 0 : this.morphT;
+    const expandedLook = !pill && (this.expanded || pc > 0.35);
+    const reveal = !pill && (this.expanded || pc > 0) ? smoothstep(0.55, 0.92, pc) : 0;
     const bx = this.bodyLeft();
 
     const body = div()
@@ -2678,11 +2920,12 @@ export default class NotchIsland extends View {
       .on_window_mouse_up("left", (e, cx) => this.islandUp(e, cx))
       .on_click((_e, cx) => {
         if (this.clickSuppressed()) return;
+        if (voice) return; // the voice pill is informational: clicks don't open Herdr
         if (notice) this.clickNotice(notice, cx);
         else if (!this.dragging) this.openHerdr(cx, "");
       });
 
-    if (!notice) {
+    if (!pill) {
       // Cross-fade the compact notch header with the expanded one using fixed
       // layouts, so icons never pop in/out or shift while the shape animates.
       const compactAlpha = 1 - smoothstep(0.06, 0.3, pc);
@@ -2690,14 +2933,16 @@ export default class NotchIsland extends View {
       if (compactAlpha > 0.01) body.child(this.header(d.cw, false, compactAlpha));
       if (expandedAlpha > 0.01) body.child(this.header(d.ew, true, expandedAlpha));
     }
-    if (!notice && expandedLook && reveal > 0.02) {
+    if (!pill && expandedLook && reveal > 0.02) {
       body.child(this.listEl(d.ew, w, reveal));
     }
     if (expandedLook) {
       const buttonAlpha = smoothstep(0.5, 0.85, pc);
       if (buttonAlpha > 0.01) for (const b of this.buttons(d.ew, w, buttonAlpha)) body.child(b);
     }
-    if (notice) {
+    if (voice) {
+      for (const el of this.voiceEl(w, h, voice)) body.child(el);
+    } else if (notice) {
       if (isDetail) {
         for (const el of this.noticeDetailEl(w, h, notice, this.noticeLayout)) body.child(el);
       } else {
