@@ -143,6 +143,7 @@ import {
   closeOverlay,
   openWindow,
   setWindowFrame,
+  setWindowRegion,
   closeWindow,
   windows,
   notify,
@@ -477,6 +478,7 @@ export default class KitchenSink extends View {
     void windows();
     const windowId = openWindow({ mod: "kitchen-sink", width: 120, height: 40 });
     setWindowFrame(windowId, { width: 160, height: 48 });
+    setWindowRegion(windowId, null);
     closeWindow(windowId);
     notify({ title: "Kitchen Sink", body: "Loaded", level: "info" });
     void herdrProps();
