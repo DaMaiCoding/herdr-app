@@ -5812,18 +5812,29 @@ impl AppWindow {
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
                         // A space with no tabs stays open: say how to open one in it, not that no space is open.
+                        // Core-drawn copy follows the language mod's shared "language": "en" keeps English.
                         let empty_space = self.model.active_space().is_some();
+                        let zh = mods::shared("language").and_then(|v| v.as_str().map(|lang| lang != "en")).unwrap_or(false);
                         let (title, hint): (&str, String) = if empty_space {
                             let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "tab.new")
-                                .map_or_else(|| "Open a tab in this space from the tab bar.".into(), |(_, key, _)| format!("Press {} to open a tab.", crate::keys::shortcut_label(&key)));
-                            ("No tabs in this space", hint)
+                                .map_or_else(
+                                    || if zh { "可从标签栏在此空间打开标签页。".into() } else { "Open a tab in this space from the tab bar.".into() },
+                                    |(_, key, _)| {
+                                        let key = crate::keys::shortcut_label(&key);
+                                        if zh { format!("按 {key} 打开标签页。") } else { format!("Press {key} to open a tab.") }
+                                    },
+                                );
+                            (if zh { "此空间暂无标签页" } else { "No tabs in this space" }, hint)
                         } else {
                             let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
                                 .map_or_else(
-                                    || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                    |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
+                                    || if zh { "一个空间把文件夹、终端和智能体集中在一起。".into() } else { "A space keeps a folder, its terminals, and its agents together.".into() },
+                                    |(_, key, _)| {
+                                        let key = crate::keys::shortcut_label(&key);
+                                        if zh { format!("按 {key} 新建空间。") } else { format!("Press {key} to create a space.") }
+                                    },
                                 );
-                            ("No space open", hint)
+                            (if zh { "尚未打开空间" } else { "No space open" }, hint)
                         };
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
