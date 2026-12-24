@@ -37,8 +37,8 @@ terminal inside a block, run any app command, run programs (`exec`) and
 fetch URLs, keep state per mod or shared between mods, animate natively.
 
 You can't: use HTML, CSS, a web view, Node APIs or `setTimeout`; draw
-outside your block except through overlays; change how a terminal itself
-draws text; read or change other mods' code at run time.
+outside your block except through overlays or a mod window (`openWindow`);
+change how a terminal itself draws text; read or change other mods' code at run time.
 
 ## What mods are written in
 
@@ -562,6 +562,11 @@ The tab block says how each pane of the shown tab is wrapped:
   a translucent window background and a rounded ancestor also disable the cut.
   A container cover in effect takes precedence throughout its subtree,
   including if an overlapping outline prevents the container's cut at paint time.
+- A pane style with `radius` rounds the frame itself, and the corner squares
+  outside its curve are cut to the opaque solid background behind the pane (a
+  layout container's), so pane mods and the terminal can keep square
+  backgrounds. That cut is off when the frame has a shadow or the colour
+  behind the pane is translucent, a gradient, an image or unknown.
 - `veil`: 0 to 1 (`"veil": 0.4`). Panes other than the tab's selected one
   fade by that much: the terminal's background colour (the theme's
   `background`, ignoring its alpha) is drawn over them at that opacity, so
@@ -771,13 +776,14 @@ Target IDs (`id`, `pane`, `space`, `terminal`) must be strings. Other non-null
 types are rejected before a current-target default applies; null means omitted.
 The main ones:
 
-- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?}`
+- Spaces: `space.new {name?, folder?, tab?, argv?, task?, machine?, focus?, empty?}`
   (machine: another machine from `hc machine ls`; omitted: the focused space's
   machine for keys and clicks, this computer for scripts; `""`: this computer.
   The space lives there, its tabs and splits stay there, and `spaces()` gives
   each space's `machine`, null here. Without folder, its terminals start in
   the focused terminal's folder when that terminal is on the same machine,
-  else in that machine's home),
+  else in that machine's home. `empty: true` makes the space with no tab and no
+  terminal; it stays until a tab opens in it or `space.close`),
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr's name again),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
@@ -787,8 +793,8 @@ The main ones:
   that exits with a nonzero code within two seconds of launch shows an error
   toast with its exit code and last output lines. Or `tab.new {name?, space?, mod,
   props?, focus?}` for a tab whose only pane is a mod (a file, a board; split a shell
-  in beside it like any tab), `tab.close {id?, confirmed?}` (closing the last tab
-  closes its space and asks first unless confirmed),
+  in beside it like any tab), `tab.close {id?, confirmed?}` (closing a space's last
+  tab leaves the space empty: it stays until a tab opens in it or `space.close`),
   `tab.rename {id?, name}` ("": its number again), `tab.move {id?, index | by}` (by: places left (-) or right (+), skipping settled tabs as `tab.next` does, wrapping),
   `tab.select {index | id}`, `tab.next`, `tab.prev`,
   `tab.settle {id?}`, `tab.unsettle {id?}` (index, next and prev
@@ -1070,6 +1076,14 @@ What's about the user, never a look:
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and
   drags to move through it.
+- `notch`: Windows only; the notch bar at the top of the screen (default
+  `true`). Herdr opens it at start as its own window, drawn by the shipped
+  `notch-island` mod (installed as `mods/notch-island`): a top-center
+  non-activating notch (dark glass shape docked to the screen edge) that shows
+  the running agents and expands into a session list on hover, collapsing when
+  the pointer leaves. Set `false` to keep it closed; changes apply immediately. On macOS
+  and Linux it starts off; add a layout block `{ "mod": "notch-island" }` to
+  open it there.
 - `telemetry`: `false` stops anonymous usage data and deletes what wasn't
   sent (on when absent; Settings → Privacy shows each report word for
   word, and `telemetry()` in mods). Once a day the app sends counts:
@@ -1172,7 +1186,8 @@ has 124 programs (agents, editors, runtimes, tools, databases, infra);
   The shipped `spaces`, `agents`, `tabs`, `pane`, `workspace-chrome`,
   and `workspace-status` are available for personal layouts. Other examples
   include `menu`, `prompt`, `confirm`, `help`, `toast`, Terminals'
-  `picker`, `peek`, and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
+  `picker`, `peek`, and `notch-island` (the Windows 11 notch bar: Herdr opens it at
+  start on Windows; see settings.json `notch`), and `worktree` (git worktrees as spaces: the space menu's and the + menu's New worktree,
   Open worktree (the repo's checkouts, filtered; one already shown is gone
   to) and Remove worktree open it as a dialog with props `{space, folder?,
   action: "new" | "open" | "remove"}` (the repo: folder, else where the
@@ -1320,6 +1335,8 @@ Rules:
   hidden. To pause a stream or poll, check `window()?.visible` in the timer
   and stop when it turns false. Read it in `render` and restart when true.
   `window()` is null when there is no window (`herdr-app check`), so use `?.`.
+  Its `width` and `height` (logical px) are the window's size as last settled after a
+  drag or resize; read them in `render` to react when the person lets go, without polling.
   See `herdr.d.ts` for what each platform reports.
 
 ### UI
@@ -1443,16 +1460,41 @@ All of it is in `herdr.d.ts`. In short:
 - Floating: `placement()` (null unless this copy floats).
 - Act: `run(command, args)`.
 - Overlays: `openOverlay({ mod, props, kind: "dialog" | "popup" | "window", width, height, at, frame })`
+  (a window also takes `dismiss: true`: a click beside it closes it)
   returns an id; the mod gets `props().overlay` and closes itself with
   `closeOverlay(id)`; Esc closes the top dialog or popup. `frame: "none"`
   drops Herdr's border, corners and shadow so the mod draws its own.
   `notify({ title, body, level, icon, timeout })` posts a notification using the
   delivery selected in Settings > Alerts. In-app delivery uses the layout's toast mod.
+- Mod windows: `openWindow({ mod, props, width, height, placement: "notch" | "free", x, y,
+  transparent, blur, alwaysOnTop, focus, noActivate })` opens a native OS window outside
+  the Herdr window, drawn by its own copy of the mod; returns its id. That copy gets
+  `props().window` = id and `props().screen` = `{ width, height, scale, workArea: { x, y,
+  width, height } }` (logical px). It is frameless, not in the taskbar or Alt-Tab, always
+  on top (by default), shown without taking the keyboard, and transparent by default.
+  `placement: "notch"` (the default) pins it to the top-center of the screen: x is
+  computed from `width` and `y` is the distance from the top edge (0 by default);
+  resizing re-centers it. That is the building block for a Windows 11 notch/dynamic
+  island bar: draw the island in a transparent window and grow its width/height on hover
+  (`.on_hover` on the root) with `setWindowFrame(id, { width, height })`, then shrink it
+  when the pointer leaves. `placement: "free"` puts it at x/y from the screen's top-left.
+  `windows()` lists open mod windows (live: a copy that reads it re-renders when one
+  opens, closes or moves); `setWindowFrame(id, { x?, y?, width?, height?, placement? })`
+  moves or resizes one, and `placement: "free" | "notch"` lifts a notch off the top anchor
+  (so it can be dragged) or docks it back; `closeWindow(id)` closes it and runs its copy's
+  `close()`. A mod window is
+  not a layout copy: open it once from any loaded copy of the mod (e.g. its block in the
+  layout), guarded by `windows().some((w) => w.mod === "my-notch")`. It stays open until
+  closed or the app quits, reopens on a mod runtime restart and hot-reloads with its mod.
+  Windows 11 positions and resizes it natively; other platforms resize top-left anchored.
+  Herdr itself uses this for the Windows 11 notch bar: the shipped `notch-island` mod,
+  opened at start on Windows unless settings.json has `"notch": false`.
 - Windows (`kind: "window"`): stay open until closed, over the layout and
   under dialogs; a press the mod doesn't stop drags it (stop it on your
   controls, like a title bar's buttons), it stays where dropped, and the one
   pressed last is on top. Sized by content unless `width`/`height`; at `at`
-  or centered. `key: "name"` remembers its spot (opening that key again
+  or centered. `dismiss: true` also closes it on a press beside it (outside
+  it and any overlay above). `key: "name"` remembers its spot (opening that key again
   replaces it); `keep: true` with a key reopens it on the next start. A
   layout switch closes windows; kept ones come back with their layout.
   A window can hold a layout, terminals too: a terminal keeps its presses
@@ -1463,7 +1505,7 @@ All of it is in `herdr.d.ts`. In short:
   `timeout` is milliseconds, defaults to 30,000 and is capped at 600,000 (10 minutes),
   locally and remotely. It rejects on timeout, if the program cannot start or the machine cannot be reached.
   `hc(args)` (`hc read <t>` gives a terminal's text),
-  `home()`, `appHome()`, `playSound("done" | "blocked" | file)`.
+  `home()`, `appHome()`, `playSound("done" | "blocked" | file, { volume? })` (WAV files on Windows honor the volume).
   `knownAgents({ on })`: the agents people can start (programs.json's
   `run`), most picked first, each `installed` or not there (asked of the
   shell agents start in; a remote Unix machine's login/interactive shell when supported);
@@ -1491,6 +1533,10 @@ All of it is in `herdr.d.ts`. In short:
   `cx.spawn(async (cx) => { for (;;) { await watchFolder(dir); this.reload(); cx.notify(); } })`.
   Files and Changes coalesce watch events and poll while the window is focused.
   Polling starts at 10 seconds, and both kinds of refresh wait longer after slow Git scans.
+- Pointer: `cursor()` returns `{ ok, x, y, left }` — the pointer and whether
+  the left mouse button is held, in physical pixels (Windows; null elsewhere).
+  A press outside a mod window never reaches it, so a panel that closes on a
+  press beside it polls this (the notch settings panel does).
 - Window title: `setWindowTitle(title)` sets the OS window's title, which window switchers,
   taskbars and time trackers read. The last call wins; `null` restores `Herdr`. Call it when the
   title changes, not on every render.

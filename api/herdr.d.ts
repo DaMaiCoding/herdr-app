@@ -48,9 +48,10 @@ export function pickFolder(options?: { prompt?: string }): Promise<string | null
  *  (default false). */
 export function pickFiles(options?: { prompt?: string; multiple?: boolean }): Promise<string[] | null>;
 
-/** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or an MP3
- *  file (absolute, or relative to ~/.config/herdr-app). */
-export function playSound(sound: string): null;
+/** Plays "done" or "blocked" (the attention sounds, or the files settings.json names), or a file
+ *  (absolute, or relative to ~/.config/herdr-app). MP3 files play through the system; on Windows
+ *  WAV files (16-bit PCM) play directly and honor `options.volume`. */
+export function playSound(sound: string, options?: { volume?: number }): null;
 
 /**
  * Runs a command, the same ones keys.json binds (`herdr-app commands` lists them all with their
@@ -334,7 +335,11 @@ export function commands(): { name: string; args: { name: string; required: bool
  *  and may be false when fully covered, depending on the window manager. On Wayland it
  *  stays true unless the compositor reports the xdg-shell `suspended` state (v6 or newer).
  *  Check it from a timer to pause work when false and use `render` to restart when true.
- *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`. */
+ *  Null when there is no window (during `herdr-app check`): read it as `window()?.visible`.
+ *
+ *  `width` and `height` are the window's content size in logical pixels, as last settled
+ *  after a drag or resize (not on every frame of one). Read them in `render` to react
+ *  when the person lets go. */
 export function window(): {
   platform: "linux" | "macos" | "windows";
   titlebar: "system" | "none";
@@ -343,12 +348,99 @@ export function window(): {
   fullscreen: boolean;
   active: boolean;
   visible: boolean;
+  width: number;
+  height: number;
 } | null;
+
+/** The pointer on screen: { ok, x, y, left } in physical pixels; left is true
+ *  while the left mouse button is held. Null off Windows. A press outside a
+ *  mod window never reaches it, so panels that close on one poll this. */
+export function cursor(): { ok: boolean; x: number; y: number; left: boolean } | null;
+
+/** A mod-owned OS window outside the Herdr window: frameless, not in the taskbar or Alt-Tab,
+ *  always on top (by default) and shown without taking the keyboard. The mod draws it with
+ *  its own view, like an overlay; that copy gets `props().window` (the window's id) and
+ *  `props().screen` ({ width, height, scale, workArea: { x, y, width, height } }, logical
+ *  pixels relative to the screen's top-left corner).
+ *
+ *  `placement: "notch"` pins the window to the top-center of the screen: x is computed from
+ *  `width` and `y` is the distance from the top edge (0 by default); resizing re-centers it.
+ *  That is what a notch/dynamic-island bar wants: draw the island in a transparent window and
+ *  grow its width/height on hover with setWindowFrame. `"free"` puts it at x/y from the
+ *  screen's top-left corner.
+ *
+ *  `transparent` (default true) gives per-pixel alpha so only what the mod draws shows;
+ *  `false` makes it opaque and `blur: true` gives it a blurred (acrylic) backdrop.
+ *  `focus: true` takes the keyboard when it opens; `noActivate: true` keeps clicks from
+ *  activating it. Windows positions and resizes the window natively; other platforms resize
+ *  but stack windows top-left anchored. A window stays open until closeWindow or the app quits.
+ *  Throws if the spec is invalid (no `mod`, `width` or `height`); a mod folder without a
+ *  view is logged and no window opens. */
+export function openWindow(spec: ModWindowSpec): string;
+
+/** A spec for openWindow. */
+export interface ModWindowSpec {
+  /** A mod folder with a view (main.js). */
+  mod: string;
+  props?: Record<string, unknown>;
+  /** Logical pixels. */
+  width: number;
+  height: number;
+  /** "notch" (default): top-center of the screen. "free": at x/y. */
+  placement?: "notch" | "free";
+  /** Logical pixels from the screen's top-left corner ("free", and y for "notch"). */
+  x?: number;
+  y?: number;
+  /** Per-pixel transparent background (default true). */
+  transparent?: boolean;
+  /** Blurred (acrylic) backdrop; implies transparent. Default false. */
+  blur?: boolean;
+  /** Stay above other windows (default true). */
+  alwaysOnTop?: boolean;
+  /** Take the keyboard when it opens (default false: shown without activating). */
+  focus?: boolean;
+  /** Clicks don't activate the window (default false). */
+  noActivate?: boolean;
+}
+
+/** One open mod window, from windows(). */
+export interface ModWindowInfo {
+  id: string;
+  mod: string;
+  placement: "notch" | "free";
+  /** Its frame now, logical pixels relative to its screen's top-left corner. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  alwaysOnTop: boolean;
+}
+
+/** Every open mod window (from openWindow). Live: a copy that reads it re-renders when a window
+ *  opens, closes or moves. Use it to open a window only once (e.g. a notch bar reloaded with its
+ *  layout): `if (!windows().some((w) => w.mod === "my-notch")) openWindow({ ... })`. */
+export function windows(): ModWindowInfo[];
+
+/** Closes a mod window opened with openWindow, running its mod copy's close(). */
+export function closeWindow(id: string): null;
+
+/** Moves, resizes or re-places a mod window; fields left out keep their value. In "notch"
+ *  placement x stays centered (a passed x is ignored): set width/height to grow or shrink a
+ *  notch bar and it stays centered at the top. Passing `placement: "free"` lifts it off the top
+ *  anchor (with x/y, or keeping its current x) so a dragged notch can follow the pointer;
+ *  `placement: "notch"` docks it back to the top-center. Returns null immediately; read
+ *  windows() for where it landed. */
+export function setWindowFrame(id: string, frame: { x?: number; y?: number; width?: number; height?: number; placement?: "notch" | "free" }): null;
 
 /** Sets the OS window's title, which window switchers, taskbars and time trackers read. The last
  *  call wins, whichever mod made it; null restores "Herdr". It doesn't outlive the app, so set it
  *  again when your mod starts. Call it when the title changes, not on every render. */
 export function setWindowTitle(title: string | null): null;
+
+/** Clips a mod window to a rectangle in logical pixels from its top-left, or clears the
+ *  clip with `null`. Windows clips drawing and mouse hit-testing to the region; elsewhere
+ *  this is a no-op. */
+export function setWindowRegion(id: string, region: { x: number; y: number; width: number; height: number } | null): null;
 
 /** Sets the badge on the app's icon: the red label on the macOS Dock icon, e.g. how many agents
  *  need you. The last call wins, whichever mod made it; null or "" clears it. Other platforms
@@ -473,6 +565,8 @@ export interface OverlaySpec {
   kind?: "dialog" | "popup" | "window";
   /** A dialog a click beside it doesn't close (Esc and its own buttons still do). */
   modal?: boolean;
+  /** A window a click beside it closes (the Settings window works this way). */
+  dismiss?: boolean;
   /** "none": no border, rounded corners, shadow or background around it; the mod draws its own. */
   frame?: "none";
   /** A window's name: it remembers where it was dropped and opens there next time; opening the
@@ -540,10 +634,11 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
-/** Reads a value every mod can see (persisted). */
+/** Reads a value every mod can see (persisted). Live: a copy that read a key
+ *  (in render, a callback or a child) re-renders when that key changes. */
 export function shared(key: string): unknown;
 
-/** Sets a shared value; every mod re-renders so it can react. */
+/** Sets a shared value; the copies that read that key re-render so they can react. */
 export function setShared(key: string, value: unknown): null;
 
 /**

@@ -95,7 +95,31 @@ impl AppWindow {
             "fullscreen": window.is_fullscreen(),
             "active": self.window_active,
             "visible": window.is_visible(),
+            "width": self.window_size[0],
+            "height": self.window_size[1],
         })
+    }
+
+    /// After a drag or resize settles, lets mods read the window's new size
+    /// from `window()`. Each bounds change replaces the task, so only the last
+    /// one (once the window has been let go) publishes.
+    pub(super) fn settle_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settle = crate::place::SETTLE;
+        self.size_settle = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(settle).await;
+            this.update_in(cx, |this, window, cx| {
+                let viewport = window.viewport_size();
+                let size = [f32::from(viewport.width), f32::from(viewport.height)];
+                if size == this.window_size {
+                    return;
+                }
+                this.window_size = size;
+                if mods::publish_window(this.window_json(window)) {
+                    this.refresh_snapshot_mods(cx);
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Makes a node move the window when dragged and maximize it on a double-click.
@@ -210,7 +234,9 @@ impl AppWindow {
         match name {
             "window.close" => {
                 self.drain_documents(window, cx);
-                self.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                self.close_mod_windows(deadline, cx);
+                self.close_mods_now(deadline, window, cx);
                 crate::place::save(window, cx);
                 window.remove_window();
             }
@@ -276,11 +302,16 @@ mod win {
                     .group_hover(id, move |s| s.text_color(hover_text)))
         };
         let red: Hsla = rgb(0xc42b1c).into();
+        // Painted like the status bar (mods/workspace-status): chrome on the
+        // theme's chrome with a border line toward the content, in light and dark.
         div()
             .flex_none()
             .h(settings::z(WIN_STRIP))
             .w_full()
             .flex()
+            .bg(c("chrome"))
+            .border_b(settings::z(1.0))
+            .border_color(c("border"))
             .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .child(button("win-min", include_bytes!("../../defaults/mods/tabs/win-min.svg"), WindowControlArea::Min, c("raised"), c("foreground")))
             .child(button("win-max", if maximized { include_bytes!("../../defaults/mods/tabs/win-restore.svg") } else { include_bytes!("../../defaults/mods/tabs/win-max.svg") }, WindowControlArea::Max, c("raised"), c("foreground")))

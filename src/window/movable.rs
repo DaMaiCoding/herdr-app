@@ -136,6 +136,34 @@ impl AppWindow {
         }
     }
 
+    /// A press beside a `dismiss` window (the Settings one) closes it. A press
+    /// on the window itself, or on an overlay above it (a menu over Settings),
+    /// keeps it. Runs as a window mouse observer: before the press bubbles to
+    /// whatever is under it, and even where an element blocks the mouse.
+    pub(super) fn dismiss_windows_beside(&mut self, at: &Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.overlays.iter().any(|o| o.dismiss) {
+            return;
+        }
+        let bounds = self.bounds.borrow();
+        // Overlays shown after a window draw over it: a press there is not beside it.
+        let covered = |i: usize| {
+            self.overlays[i + 1..]
+                .iter()
+                .any(|o| o.kind != OverlayKind::Toast && bounds.get(&o.slot).is_some_and(|b| b.contains(at)))
+        };
+        let ids: Vec<String> = self
+            .overlays
+            .iter()
+            .enumerate()
+            .filter(|(i, o)| o.dismiss && !covered(*i) && bounds.get(&o.slot).is_some_and(|b| !b.contains(at)))
+            .map(|(_, o)| o.id.clone())
+            .collect();
+        drop(bounds);
+        for id in ids {
+            self.close_overlay(&id, window, cx);
+        }
+    }
+
     fn window_press(&mut self, id: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
         // A terminal in the window keeps its presses (selecting text).
         let on_terminal = self.overlays.iter().find(|o| o.id == id).and_then(|o| o.layout.as_ref()).is_some_and(|l| {

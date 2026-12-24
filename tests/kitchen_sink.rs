@@ -261,6 +261,8 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
             }),
         ),
         ("placement", Value::Null),
+        ("cursor", json!({ "ok": false, "x": 0, "y": 0, "left": false })),
+        ("windows", json!([])),
         ("theme", json!({ "background": "#111827", "foreground": "#f8fafc" })),
         ("themes", json!([{ "name": "graphite", "light": false, "colors": { "background": "#111827" } }])),
         ("fonts", json!(["Monospace", "Sans"])),
@@ -349,13 +351,19 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         "presentUpdateNotes",
         "openOverlay",
         "closeOverlay",
+        "openWindow",
+        "setWindowFrame",
+        "setWindowRegion",
+        "closeWindow",
         "notify",
     ] {
         let state = state.clone();
         let key = name.to_owned();
         module = module.function(name, move |_| {
             state.borrow_mut().called.insert(key.clone());
-            Ok(if name == "openOverlay" || name == "notify" {
+            Ok(if name == "openWindow" {
+                "ks-window-1".into()
+            } else if name == "openOverlay" || name == "notify" {
                 "ks-overlay-1".into()
             } else {
                 HostValue::Null

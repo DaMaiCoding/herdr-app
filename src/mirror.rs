@@ -282,9 +282,31 @@ mod tests {
         doc.replace(&mut m, None);
         assert_eq!(m.focused_pane().as_deref(), Some("p"));
         let mut other = model();
-        other.remove_pane("p");
+        other.remove_space("s");
         Document::capture(&other, None).replace(&mut m, None);
         assert!(m.active_space().is_none());
+    }
+    #[test]
+    fn an_empty_space_goes_through_documents_and_views() {
+        let mut m = model();
+        m.remove_pane("p");
+        assert!(m.space("s").is_some());
+        assert!(m.active_tab().is_none());
+        let doc = Document::capture(&m, None);
+        assert_eq!(doc.spaces[0].tabs.len(), 0);
+        let mut other = Model::default();
+        doc.replace(&mut other, None);
+        assert_eq!(other.space("s").unwrap().tabs.len(), 0);
+        assert_eq!(other.active.as_deref(), Some("s"));
+        assert_eq!(Document::capture(&other, None), doc);
+        // A tab opening in the empty space survives the next round trip too.
+        other.add_tab("s", Tab::new("t2", "next", "p2", "t2"));
+        let doc = Document::capture(&other, None);
+        let mut again = Model::default();
+        doc.replace(&mut again, None);
+        assert_eq!(again.space("s").unwrap().tabs.len(), 1);
+        assert_eq!(again.space("s").unwrap().active.as_deref(), Some("t2"));
+        assert_eq!(Document::capture(&again, None), doc);
     }
     #[test]
     fn late_remote_load_restores_only_that_machines_view() {

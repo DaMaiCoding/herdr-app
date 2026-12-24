@@ -25,6 +25,7 @@ mod macos;
 mod macos_check;
 mod mods;
 mod mod_files;
+mod mod_window;
 mod process_cwd;
 mod programs;
 mod remote_shell;
@@ -36,6 +37,7 @@ mod sprites;
 mod telemetry;
 mod feedback;
 mod terminal;
+mod tray;
 mod update;
 mod update_notes;
 mod vt;
@@ -228,11 +230,13 @@ fn main() {
                     if let Some(w) = w.downcast::<window::AppWindow>() {
                         let _ = w.update(cx, |this, window, cx| {
                             this.drain_documents(window, cx);
+                            this.close_mod_windows(deadline, cx);
                             this.close_mods_now(deadline, window, cx);
                             place::save(window, cx);
                         });
                     }
                 }
+                tray::shutdown();
                 mods::finish_shared();
                 telemetry::quit();
                 let _ = update::apply(update::Apply::Automatic);
@@ -260,6 +264,12 @@ fn main() {
         });
 }
 
+/// The application identifier the OS groups Herdr's windows under. Herdr Dev
+/// and other side-by-side builds get their own.
+pub fn app_id() -> String {
+    std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())
+}
+
 /// The main window, on a connected core.
 pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiver<mods::Request>, cx: &mut App) {
             let (window_bounds, display_id) = place::initial(cx);
@@ -280,7 +290,7 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
                 // it to 20x20; turning it on later (a "system" layout) is fine.
                 window_decorations: Some(WindowDecorations::Client),
                 // Herdr Dev and other side-by-side builds get their own dock icon.
-                app_id: Some(std::env::var("HERDR_APP_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "herdr-app".into())),
+                app_id: Some(app_id()),
                 ..Default::default()
             };
             cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))

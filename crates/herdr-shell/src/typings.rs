@@ -3993,6 +3993,7 @@ declare module "fs/promises" {
   export function unlink(path: string): Promise<void>;
   export function rmdir(path: string): Promise<void>;
   export function mkdir(path: string, options?: MakeDirectoryOptions): Promise<void>;
+  export function rename(from: string, to: string): Promise<void>;
 }
 declare module "net" {
   export interface Socket {

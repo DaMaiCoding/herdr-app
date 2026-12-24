@@ -50,6 +50,7 @@ const KITCHEN_SINK_ALLOWLIST = new Map<string, string>([
   ["fs/promises::unlink", "touches the filesystem; covered by herdr-shell fs tests"],
   ["fs/promises::rmdir", "touches the filesystem; covered by herdr-shell fs tests"],
   ["fs/promises::mkdir", "touches the filesystem; covered by herdr-shell fs tests"],
+  ["fs/promises::rename", "touches the filesystem; covered by herdr-shell fs tests"],
   ["fs/promises::Dirent.name", "readdir({ withFileTypes: true }) entry; covered by herdr-shell fs tests"],
   ["fs/promises::Dirent.isDirectory", "readdir({ withFileTypes: true }) entry; covered by herdr-shell fs tests"],
 ]);

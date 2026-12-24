@@ -416,6 +416,8 @@ struct Overlay {
     bare: bool,
     /// A window: where its top left is (None: centered) and its name (`key`).
     place: Option<Point<Pixels>>,
+    /// A window a click beside it closes (the Settings window).
+    dismiss: bool,
     key: Option<String>,
     /// The app's own screen (a `frame-` mod: What's new, the welcome): only
     /// its own close ends it, never a layout switch.
@@ -536,6 +538,8 @@ pub struct AppWindow {
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
+    /// Mod-owned OS windows (`herdr.openWindow`), by id (mod_window.rs).
+    mod_windows: HashMap<String, crate::mod_window::ModWindow>,
     toast_scroll: ScrollHandle,
     folders: BTreeMap<String, Found>,
     link_handlers: Rc<RefCell<crate::links::Handlers>>,
@@ -633,6 +637,11 @@ pub struct AppWindow {
     /// Remembers where the window is (`place.rs`); the write waiting to settle.
     _place: Option<Subscription>,
     place_write: Option<Task<()>>,
+    /// The window's content size as last settled after a drag or resize, for
+    /// mods' `window()`. Only the settle task updates it, so a mod reading it
+    /// reacts when the window is let go, not on every frame of the drag.
+    window_size: [f32; 2],
+    size_settle: Option<Task<()>>,
     /// Tells mods when the window stops or starts being shown (`window().visible`).
     _visibility: Option<Subscription>,
 }
@@ -640,7 +649,15 @@ pub struct AppWindow {
 impl AppWindow {
     pub fn new(core: Arc<Core>, requests: async_channel::Receiver<Request>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file_events = crate::files::watch(&mods::app_dir(), #[cfg(test)] cx.background_executor().clone());
-        Self::with_file_events(core, requests, file_events, window, cx)
+        let w = Self::with_file_events(core, requests, file_events, window, cx);
+        // Windows: the notification-area icon; closing the window hides there.
+        crate::tray::start(window);
+        crate::tray::sync_notch(w.person.notch);
+        // Windows 11: the notch bar at start (settings.json `notch`), a mod
+        // window in the shipped `notch-island` mod. Not in tests, which build
+        // the window through `with_file_events` to leave the desktop alone.
+        cx.defer_in(window, |this, window, cx| this.sync_notch(window, cx));
+        w
     }
 
     fn with_file_events(core: Arc<Core>, requests: async_channel::Receiver<Request>, file_events: Option<crate::files::FileEvents>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -650,6 +667,7 @@ impl AppWindow {
         }
         mods::note_fonts(cx);
         let seen = std::fs::read_to_string(file("seen.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        let viewport = window.viewport_size();
         let mut w = AppWindow {
             core,
             runtime,
@@ -678,6 +696,7 @@ impl AppWindow {
             terms: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
+            mod_windows: HashMap::new(),
             toast_scroll: ScrollHandle::new(),
             folders: mods::scan(&BTreeMap::new()),
             link_handlers: Rc::default(),
@@ -751,6 +770,8 @@ impl AppWindow {
             _focus_lost: None,
             _place: None,
             place_write: None,
+            window_size: [f32::from(viewport.width), f32::from(viewport.height)],
+            size_settle: None,
             _visibility: None,
         };
         w._focus_lost = Some(cx.on_focus_lost(window, |this, window, cx| this.restore_focus(window, cx)));
@@ -758,6 +779,7 @@ impl AppWindow {
             if let Some(t) = crate::place::changed(window, cx) {
                 this.place_write = Some(t);
             }
+            this.settle_window_size(window, cx);
         }));
         // A hidden window draws no frames, so publish here rather than in render:
         // a mod's timer can see it and stop work nobody can see.
@@ -768,6 +790,14 @@ impl AppWindow {
         }));
         let closing = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
+            // Windows: the close button hides Herdr in the notification area;
+            // terminals in hc, mods and the notch keep running. Only the tray
+            // menu's close quits.
+            #[cfg(windows)]
+            if crate::tray::hide_main(window) {
+                crate::place::save(window, cx);
+                return false;
+            }
             // macOS: the red button hides the app instead, so alerts keep ringing;
             // the Dock icon or a new launch brings it back, Cmd+Q quits.
             if cfg!(target_os = "macos") {
@@ -776,7 +806,9 @@ impl AppWindow {
             }
             let _ = closing.update(cx, |this, cx| {
                 this.drain_documents(window, cx);
-                this.close_mods_now(std::time::Instant::now() + Duration::from_millis(250), window, cx);
+                let deadline = std::time::Instant::now() + Duration::from_millis(250);
+                this.close_mod_windows(deadline, cx);
+                this.close_mods_now(deadline, window, cx);
             });
             crate::place::save(window, cx);
             true
@@ -1161,6 +1193,7 @@ impl AppWindow {
             self.refresh_mods(cx);
             window.refresh();
         }
+        crate::tray::sync_theme();
     }
 
     fn read_config(&mut self, cx: &mut Context<Self>) -> (bool, bool) {
@@ -1223,6 +1256,8 @@ impl AppWindow {
             } else if self.publish_layout_options() {
                 self.refresh_snapshot_mods(cx);
             }
+            self.sync_notch(window, cx);
+            crate::tray::sync_notch(self.person.notch);
         }
         if programs_changed {
             self.publish(cx);
@@ -2186,6 +2221,12 @@ impl AppWindow {
                         // A mod earlier in the frame may already have used the prior value.
                         cx.defer(move |cx| cx.notify(view));
                     }
+                }
+            }
+            // Mod-owned windows have their own copy; refresh it in its own window.
+            for entry in self.mod_windows.values() {
+                if changed(entry.copy) {
+                    let _ = runtime.refresh(&entry.root, cx);
                 }
             }
         }
@@ -3591,6 +3632,14 @@ impl AppWindow {
         );
         let launch = match name {
             "space.new" => {
+                // An empty space starts no terminal: dispatch makes it.
+                let empty = match args.get("empty") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or("space.new empty is true or false")?,
+                };
+                if empty {
+                    return Ok(None);
+                }
                 let (title, folder, argv, task) = tab_args();
                 let focus = Self::focus(args).ok_or("space.new focus is true or false")?;
                 let machine = Self::owned(args, "machine").filter(|m| !m.is_empty());
@@ -3668,6 +3717,26 @@ impl AppWindow {
         let active_ctx = self.model.active_tab().map(|c| c.id.clone());
         match name {
             // ---- spaces
+            "space.new" => {
+                // `empty: true` (prepare_launch skipped the terminal): a space with no tab,
+                // kept until a tab opens in it or space.close.
+                let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
+                let machine = Self::owned(a, "machine").filter(|m| !m.is_empty());
+                let on = machine.as_deref();
+                // The focused pane's folder only means something on its own machine.
+                let here = || self.model.focused_pane().and_then(|p| self.model.address_of(&p))
+                    .filter(|a| a.split_once('/').map(|(m, _)| m) == on)
+                    .and_then(|a| self.cwds.get(&a).cloned());
+                let folder = Self::owned(a, "folder").or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
+                let name = Self::arg(a, "name").unwrap_or_default().trim().to_owned();
+                let space = self.model.fresh_id_on("sp", on);
+                if focus { self.model.add_empty_space(&space, &name, &folder) }
+                else { self.model.add_empty_space_unshown(&space, &name, &folder) }
+                if let Some(new_space) = self.model.space_mut(&space) {
+                    new_space.machine = machine;
+                }
+                self.answer(Ok(json!({ "space": space })));
+            }
             "space.close" => {
                 let Some(id) = Self::owned(a, "id").or_else(|| self.model.active.clone()) else { return self.fail("no space to close") };
                 let Some(p) = self.model.space(&id) else { return self.fail(format!("no space {id:?}")) };
@@ -3720,14 +3789,11 @@ impl AppWindow {
             }
             "tab.close" => {
                 let Some(id) = Self::owned(a, "id").or(active_ctx) else { return self.fail("no tab to close") };
-                let Some(p) = self.model.space_of(&id) else { return self.fail(format!("no tab {id:?}")) };
-                // The last tab takes its space with it: ask like closing the space.
-                if p.tabs.len() == 1 {
-                    let mut args = json!({ "id": p.id });
-                    args["confirmed"] = a.get("confirmed").cloned().unwrap_or(Value::Null);
-                    return self.dispatch("space.close", &args, person, window, cx);
+                if self.model.space_of(&id).is_none() {
+                    return self.fail(format!("no tab {id:?}"));
                 }
-                let (addrs, _) = self.model.remove_tab(&id);
+                // The last tab leaves its space empty; space.close is what closes a space.
+                let addrs = self.model.remove_tab(&id);
                 self.close_terminals(addrs, cx);
             }
             "tab.rename" => {
@@ -4228,7 +4294,7 @@ impl AppWindow {
                     }
                 } else {
                     let width = (f32::from(window.viewport_size().width) / settings::zoom() - 24.0).clamp(1.0, 920.0);
-                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true,
+                    let spec = json!({ "mod": "frame-settings", "kind": "window", "key": "settings", "frame": true, "dismiss": true,
                         "width": width, "props": { "section": section } });
                     self.open_overlay("settings".into(), spec, window, cx);
                 }
@@ -4524,6 +4590,8 @@ impl AppWindow {
             return;
         }
         let key = spec.get("key").and_then(Value::as_str).filter(|k| !k.is_empty() && kind == OverlayKind::Window).map(str::to_owned);
+        // A window a click beside closes (`dismiss`), unless the spec keeps it open.
+        let dismiss = kind == OverlayKind::Window && spec.get("dismiss").and_then(Value::as_bool).unwrap_or(false);
         // One window per name: opening it again replaces it, in its place.
         let mut place = key.as_deref().and_then(movable::place_of);
         if let Some(k) = &key
@@ -4606,6 +4674,7 @@ impl AppWindow {
             modal: spec.get("modal").and_then(Value::as_bool).unwrap_or(false),
             bare: spec.get("frame").and_then(Value::as_str) == Some("none"),
             place,
+            dismiss,
             key: key.clone(),
             frame: spec.get("mod").and_then(Value::as_str).is_some_and(|m| m.starts_with("frame-")),
         });
@@ -4725,17 +4794,290 @@ impl AppWindow {
         self.reload_config(window, cx);
     }
 
+    /// Opens a mod-owned OS window (`herdr.openWindow`). The window gets its
+    /// own copy of the mod, with `props().window` and `props().screen`.
+    fn open_mod_window(&mut self, id: String, spec: Value, window: &Window, cx: &mut Context<Self>) {
+        let spec = match crate::mod_window::parse_spec(&spec) {
+            Ok(spec) => spec,
+            Err(error) => {
+                tracing::warn!("openWindow: {error}");
+                return;
+            }
+        };
+        let Some(dir) = self.view_mod(&spec.name).map(|folder| folder.dir.clone()) else {
+            tracing::warn!("openWindow: no mod with a view named {}", spec.name);
+            return;
+        };
+        let Some(runtime) = self.runtime.clone() else { return };
+        let Some(display) = cx.primary_display() else {
+            tracing::warn!("openWindow: no screen to open on");
+            return;
+        };
+        let screen = crate::mod_window::Screen::from_display(display.as_ref(), crate::mod_window::primary_scale(window));
+        let frame = spec.frame_on(&screen);
+        let display_id = display.id();
+        let mut props = spec.props.clone();
+        props["window"] = Value::String(id.clone());
+        props["screen"] = screen.json();
+        let inst = Instance { name: spec.name.clone(), props };
+        if self.mod_windows.contains_key(&id) {
+            self.close_mod_window(&id, cx);
+        }
+        self.spawn_mod_window(id, spec, inst, frame, screen, dir, display_id, runtime, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_mod_window(
+        &mut self,
+        id: String,
+        spec: crate::mod_window::OpenSpec,
+        inst: Instance,
+        frame: crate::mod_window::Frame,
+        screen: crate::mod_window::Screen,
+        dir: PathBuf,
+        display_id: DisplayId,
+        runtime: Rc<ShellRuntime>,
+        cx: &mut Context<Self>,
+    ) {
+        let copy = mods::prepare_load(&inst);
+        let options = crate::mod_window::options(&spec, &screen, &frame, display_id);
+        let mut created = None;
+        let loader = runtime.clone();
+        let handle = match cx.open_window(options, |window, cx| {
+            let root = loader.load(&dir, window, cx);
+            created = Some(root.clone());
+            root
+        }) {
+            Ok(handle) => handle,
+            Err(error) => {
+                tracing::warn!("openWindow {}: {error:#}", spec.name);
+                return;
+            }
+        };
+        let Some(root) = created else { return };
+        let close_id = id.clone();
+        // The window exists: apply the exact frame (native z-order and style on
+        // Windows) and forget it if the person closes it (Alt+F4, the OS). The
+        // native move runs as a foreground task, outside the app update (the
+        // way GPUI resizes its own windows), so the WM_SIZE it triggers can
+        // borrow the app and relayout instead of re-entering a live borrow.
+        #[cfg(windows)]
+        let mut native = None;
+        let _ = handle.update(cx, |_, window, cx| {
+            #[cfg(windows)]
+            {
+                native = crate::mod_window::native_frame_target(window);
+            }
+            #[cfg(not(windows))]
+            crate::mod_window::apply_frame(window, &screen, &frame, spec.always_on_top, spec.no_activate);
+            window.on_window_should_close(&*cx, move |_, _| {
+                mods::request(Request::CloseWindow { id: close_id.clone() });
+                true
+            });
+        });
+        #[cfg(windows)]
+        if let Some(native) = native {
+            let (always_on_top, no_activate) = (spec.always_on_top, spec.no_activate);
+            cx.foreground_executor()
+                .spawn(async move {
+                    crate::mod_window::apply_native_frame(native, &screen, &frame, always_on_top, no_activate);
+                })
+                .detach();
+        }
+        self.mod_windows.insert(id.clone(), crate::mod_window::ModWindow { id, inst, spec, copy, root, handle, frame, screen });
+        self.publish_mod_windows(cx);
+    }
+
+    fn close_mod_window(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(entry) = self.mod_windows.remove(id) else { return };
+        let runtime = self.runtime.clone();
+        let root = entry.root.clone();
+        // `update_window`, not `handle.update`: the view's `close` hook reads the
+        // root entity, which must not be borrowed for the update.
+        let _ = cx.update_window(AnyWindowHandle::from(entry.handle), |_, window, cx| {
+            if let Some(runtime) = &runtime {
+                runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx);
+            }
+            window.remove_window();
+        });
+        self.publish_mod_windows(cx);
+    }
+
+    /// Closes every mod window (the main window closing, quitting, or a restart).
+    pub(crate) fn close_mod_windows(&mut self, deadline: std::time::Instant, cx: &mut Context<Self>) {
+        if self.mod_windows.is_empty() {
+            return;
+        }
+        let runtime = self.runtime.clone();
+        let entries: Vec<crate::mod_window::ModWindow> = self.mod_windows.drain().map(|(_, window)| window).collect();
+        for entry in entries {
+            let root = entry.root.clone();
+            let runtime = runtime.clone();
+            let _ = cx.update_window(AnyWindowHandle::from(entry.handle), |_, window, cx| {
+                if let Some(runtime) = &runtime {
+                    runtime.close_now(&root, deadline, window, cx);
+                }
+                window.remove_window();
+            });
+        }
+        self.publish_mod_windows(cx);
+    }
+
+    fn set_mod_window_frame(&mut self, id: &str, frame: Value, cx: &mut Context<Self>) {
+        let change = crate::mod_window::parse_frame_change(&frame);
+        let Some(entry) = self.mod_windows.get_mut(id) else {
+            tracing::debug!("setWindowFrame: no mod window {id}");
+            return;
+        };
+        let previous = entry.spec.placement;
+        let placement = change.placement.unwrap_or(previous);
+        let moved = crate::mod_window::moved(previous, &entry.screen, entry.frame, &change);
+        if moved == entry.frame && placement == previous {
+            return;
+        }
+        entry.frame = moved;
+        entry.spec.placement = placement;
+        let screen = entry.screen;
+        let (always_on_top, no_activate) = (entry.spec.always_on_top, entry.spec.no_activate);
+        let handle = entry.handle;
+        #[cfg(windows)]
+        {
+            // Ask for the window's native handle in an update, then move it as
+            // a foreground task: SetWindowPos must run outside the app borrow,
+            // or the WM_SIZE it triggers cannot update this same window.
+            match handle.update(cx, |_, window, _cx| crate::mod_window::native_frame_target(window)) {
+                Ok(Some(native)) => {
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            crate::mod_window::apply_native_frame(native, &screen, &moved, always_on_top, no_activate);
+                        })
+                        .detach();
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    // The window was closed outside the app (Alt+F4).
+                    self.mod_windows.remove(id);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let result = handle.update(cx, |_, window, _cx| {
+                crate::mod_window::apply_frame(window, &screen, &moved, always_on_top, no_activate);
+            });
+            if result.is_err() {
+                self.mod_windows.remove(id);
+            }
+        }
+        self.publish_mod_windows(cx);
+    }
+
+    fn set_mod_window_region(&mut self, id: &str, region: Value, cx: &mut Context<Self>) {
+        let Some(entry) = self.mod_windows.get_mut(id) else { return };
+        let parsed = crate::mod_window::parse_region(&region);
+        let scale = entry.screen.scale;
+        let handle = entry.handle;
+        #[cfg(windows)]
+        {
+            match handle.update(cx, |_, window, _cx| crate::mod_window::native_frame_target(window)) {
+                Ok(Some(native)) => {
+                    cx.foreground_executor()
+                        .spawn(async move {
+                            crate::mod_window::apply_region(native, parsed, scale);
+                        })
+                        .detach();
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    self.mod_windows.remove(id);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (parsed, scale, handle);
+        }
+    }
+
+    fn publish_mod_windows(&self, cx: &mut Context<Self>) {
+        let list: Vec<Value> = self.mod_windows.values().map(|window| window.json()).collect();
+        if mods::publish_windows(Value::Array(list)) {
+            self.refresh_snapshot_mods(cx);
+        }
+    }
+
+    /// Reopens the mod windows that were open before a runtime restart, each
+    /// with a fresh copy of its mod on the new runtime.
+    fn reopen_mod_windows(&mut self, previous: Vec<crate::mod_window::ModWindow>, runtime: &Rc<ShellRuntime>, window: &Window, cx: &mut Context<Self>) {
+        let Some(display) = cx.primary_display() else { return };
+        let display_id = display.id();
+        let screen = crate::mod_window::Screen::from_display(display.as_ref(), crate::mod_window::primary_scale(window));
+        for old in previous {
+            let Some(dir) = self.view_mod(&old.inst.name).map(|folder| folder.dir.clone()) else { continue };
+            let mut inst = old.inst.clone();
+            if inst.props.is_object() {
+                inst.props["screen"] = screen.json();
+            }
+            self.spawn_mod_window(old.id, old.spec, inst, old.frame, screen, dir, display_id, runtime.clone(), cx);
+        }
+    }
+
+    /// Windows 11: opens the notch bar at start, or closes it, following
+    /// settings.json `notch` (on unless set to false). The window belongs to
+    /// the shipped `notch-island` mod; other platforms leave it to the mod.
+    fn sync_notch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(windows))]
+        {
+            let _ = (window, cx);
+        }
+        #[cfg(windows)]
+        {
+            let open: Vec<String> = self.mod_windows.values().filter(|entry| entry.inst.name == crate::mod_window::NOTCH_MOD).map(|entry| entry.id.clone()).collect();
+            if self.person.notch {
+                if open.is_empty() && self.view_mod(crate::mod_window::NOTCH_MOD).is_some() {
+                    self.open_mod_window(mods::new_window_id(), crate::mod_window::notch_spec(), window, cx);
+                }
+            } else {
+                for id in open {
+                    self.close_mod_window(&id, cx);
+                }
+            }
+        }
+    }
+
     fn handle(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
         match req {
             Request::Run { name, args } => self.run(&name, args, window, cx),
             Request::OpenOverlay { id, spec } => self.open_overlay(id, spec, window, cx),
             Request::CloseOverlay { id } => self.close_overlay(&id, window, cx),
+            Request::OpenWindow { id, spec } => self.open_mod_window(id, spec, window, cx),
+            Request::CloseWindow { id } => self.close_mod_window(&id, cx),
+            Request::SetWindowFrame { id, frame } => self.set_mod_window_frame(&id, frame, cx),
+            Request::SetWindowRegion { id, region } => self.set_mod_window_region(&id, region, cx),
             Request::SetWindowTitle(title) => window.set_window_title(title.as_deref().unwrap_or("Herdr")),
             Request::SetBadge(text) => crate::badge::set(text.as_deref()),
             Request::SystemNotify(notification) => cx.show_system_notification(notification),
             Request::WithdrawSystemNotification(tag) => cx.dismiss_system_notification(&tag).detach(),
             Request::Refresh => self.refresh_mods(cx),
             Request::Changed => self.refresh_snapshot_mods(cx),
+            Request::TrayShow => {
+                crate::tray::show_main(window);
+                cx.activate(true);
+                window.activate_window();
+            }
+            Request::TrayRestart => {
+                if crate::update::relaunch() {
+                    cx.quit();
+                } else {
+                    tracing::warn!("tray: cannot restart Herdr");
+                }
+            }
+            Request::TrayQuit => cx.quit(),
+            Request::TrayToggleNotch => {
+                self.write_person(|p| p.notch = !p.notch, window, cx);
+                self.sync_notch(window, cx);
+                crate::tray::sync_notch(self.person.notch);
+            }
             Request::Control { cmd, reply } => {
                 let mut reply = Some(reply);
                 let value = if let Some(name) = cmd.get("do").and_then(Value::as_str) {
@@ -4757,6 +5099,8 @@ impl AppWindow {
         }
         // Herdr was launched again: this window comes to the front instead.
         if cmd.get("raise").is_some() {
+            // May be hidden in the Windows tray; bring it back before focusing.
+            crate::tray::show_main(window);
             cx.activate(true);
             window.activate_window();
             return json!({ "ok": true });
@@ -4788,6 +5132,7 @@ impl AppWindow {
                     Some(_) => Some("layout".to_owned()),
                     None => self.copies.get(&o.slot).map(|c| c.inst.name.clone()),
                 }).collect::<Vec<_>>(),
+                "windows": self.mod_windows.values().map(|entry| entry.json()).collect::<Vec<_>>(),
                 "errors": errors,
             });
         }
@@ -4967,6 +5312,24 @@ impl AppWindow {
         if !exhausted.is_empty() {
             self.recover_mods(&exhausted, window, cx);
         }
+        // Mod windows run their own copy of the mod: reload it in place.
+        let targets: Vec<(String, Entity<ShellRoot>, AnyWindowHandle)> = self
+            .mod_windows
+            .values()
+            .filter(|entry| edited.contains(&entry.inst.name))
+            .map(|entry| (entry.id.clone(), entry.root.clone(), AnyWindowHandle::from(entry.handle)))
+            .collect();
+        for (id, root, handle) in targets {
+            match handle.update(cx, |_, window, cx| runtime.reload_now(&root, window, cx)) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!("mod reload failed in window {id}: {error:#}"),
+                Err(_) => {
+                    // The window is gone; forget it.
+                    self.mod_windows.remove(&id);
+                    self.publish_mod_windows(cx);
+                }
+            }
+        }
     }
 
     fn recover_mods(&mut self, names: &BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -5015,6 +5378,21 @@ impl AppWindow {
         for slot in slots {
             self.remove_copy(&slot, window, cx);
         }
+        // Mod windows run the old runtime too: close them and reopen them on the
+        // fresh one once it is in place.
+        let previous_windows: Vec<crate::mod_window::ModWindow> = self.mod_windows.drain().map(|(_, entry)| entry).collect();
+        let old_runtime = self.runtime.clone();
+        for entry in &previous_windows {
+            let root = entry.root.clone();
+            let old_runtime = old_runtime.clone();
+            let _ = cx.update_window(AnyWindowHandle::from(entry.handle), |_, window, cx| {
+                if let Some(runtime) = &old_runtime {
+                    runtime.close_now(&root, std::time::Instant::now() + Duration::from_millis(250), window, cx);
+                }
+                window.remove_window();
+            });
+        }
+        let fresh_for_windows = fresh.clone();
         self.runtime = Some(fresh);
         // A failure in the fresh VM gets reported, not retried forever.
         self.restarting_mods = true;
@@ -5033,6 +5411,7 @@ impl AppWindow {
         }
         self.sync(window, cx);
         self.restarting_mods = false;
+        self.reopen_mod_windows(previous_windows, &fresh_for_windows, window, cx);
         if self.copies.values().any(|c| c.error.is_some()) {
             self.load_recovery = Some(Instant::now());
             self.failed_loads.extend(self.copies.values().filter(|c| c.error.is_some()).map(|c| c.inst.name.clone()));
@@ -5170,11 +5549,11 @@ impl AppWindow {
 
     /// A pane in its frame: the look, and the header mod above or below it
     /// (on hover: drawn over the terminal, so it never resizes).
-    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let own_cover = scope.pane_cover();
-        let cover = own_cover.as_ref().or_else(|| scope.active());
-        let line = frame.border(on);
+    fn frame_pane(&self, n: &Node, frame: pane_size::TabFrame<'_>, on: bool, inner: AnyElement, scope: corners::Scope<'_>, backdrop: Option<Hsla>, cx: &mut Context<Self>) -> AnyElement {
         let f = frame.style;
+        let line = frame.border(on);
+        let own_cover = scope.pane_cover().or_else(|| corners::Cover::rounded_frame(f.radius.unwrap_or(0.), backdrop, f.shadow.as_deref()));
+        let cover = own_cover.as_ref().or_else(|| scope.active());
         let group = SharedString::from(format!("pane-{}", n.id));
         let mut el = div().size_full().relative().flex().flex_col().overflow_hidden().group(group.clone());
         if let Some(r) = f.radius {
@@ -5295,7 +5674,7 @@ impl AppWindow {
     }
 
     /// `frame`: how panes are wrapped here (inside a framed tab), else None.
-    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_node(&self, n: &Node, focused: &HashSet<String>, frame: Option<pane_size::TabFrame<'_>>, scope: corners::Scope<'_>, backdrop: Option<Hsla>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         let own_cover = corners::Cover::new(n, scope);
         let scope = own_cover.as_ref().map_or_else(|| scope.below(n), corners::Scope::Active);
         let mut el = div().relative().overflow_hidden().size_full().flex();
@@ -5303,6 +5682,7 @@ impl AppWindow {
         let id = n.id.clone();
         el = el.child(canvas(move |b, _, _| { bounds_map.borrow_mut().insert(id, b); }, |_, _, _, _| {}).absolute().size_full());
         el = apply_look(el, n, focused.contains(&n.id));
+        let backdrop = corners::backdrop_under(backdrop, n, focused.contains(&n.id));
         if let Some(cover) = scope.active()
             && corners::conflicting_look(n)
         {
@@ -5313,10 +5693,10 @@ impl AppWindow {
         }
         let el = match &n.kind {
             Kind::Block { content } => {
-                let inner = self.render_block(n, content, focused, scope, rendered_dividers, cx);
+                let inner = self.render_block(n, content, focused, scope, backdrop, rendered_dividers, cx);
                 if n.is_pane() {
                     match frame {
-                        Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, cx)),
+                        Some(f) => el.child(self.frame_pane(n, f, focused.contains(&n.id), inner, scope, backdrop, cx)),
                         None => el.child(match scope.pane_cover() {
                             Some(cover) => cover.wrap(inner),
                             None => inner,
@@ -5344,7 +5724,7 @@ impl AppWindow {
                     // No clipping here: a child's shadow may fall outside it (the child clips itself).
                     let mut slot = div().relative().flex().min_w_0().min_h_0();
                     slot = sized(slot, child, axis, total);
-                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, rendered_dividers, cx)));
+                    el = el.child(slot.child(self.render_node(child, focused, frame, scope, backdrop, rendered_dividers, cx)));
                 }
                 el
             }
@@ -5359,7 +5739,7 @@ impl AppWindow {
                     (h.bottom(), div().flex_none().h(settings::z(height)).w_full().flex().child(head))
                 });
                 let body = match n.active_child() {
-                    Some(child) => self.render_node(child, focused, frame, scope, rendered_dividers, cx),
+                    Some(child) => self.render_node(child, focused, frame, scope, backdrop, rendered_dividers, cx),
                     None => div().into_any_element(),
                 };
                 let body = div().flex_1().min_h_0().flex().child(body);
@@ -5378,7 +5758,7 @@ impl AppWindow {
         }
     }
 
-    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_block(&self, n: &Node, content: &Content, focused: &HashSet<String>, scope: corners::Scope<'_>, backdrop: Option<Hsla>, rendered_dividers: &mut HashSet<(String, usize)>, cx: &mut Context<Self>) -> AnyElement {
         match content {
             Content::Terminal { .. } => match self.pane_term(&n.id) {
                 Some(t) => {
@@ -5427,15 +5807,35 @@ impl AppWindow {
                             (Some(pane), Some(style)) if std::ptr::eq(pane, style) => scope.for_tab(n, &tab.root, style),
                             _ => scope,
                         };
-                        self.render_node(tab.shown(), focused, frame, tab_scope, rendered_dividers, cx)
+                        self.render_node(tab.shown(), focused, frame, tab_scope, backdrop, rendered_dividers, cx)
                     }
                     None if self.documents.get("").is_some_and(|s| s.layout() == "loading") => div().size_full().into_any_element(),
                     None => {
-                        let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
-                            .map_or_else(
-                                || "A space keeps a folder, its terminals, and its agents together.".into(),
-                                |(_, key, _)| format!("Press {} to create a space.", crate::keys::shortcut_label(&key)),
-                            );
+                        // A space with no tabs stays open: say how to open one in it, not that no space is open.
+                        // Core-drawn copy follows the language mod's shared "language": "en" keeps English.
+                        let empty_space = self.model.active_space().is_some();
+                        let zh = mods::shared("language").and_then(|v| v.as_str().map(|lang| lang != "en")).unwrap_or(false);
+                        let (title, hint): (&str, String) = if empty_space {
+                            let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "tab.new")
+                                .map_or_else(
+                                    || if zh { "可从标签栏在此空间打开标签页。".into() } else { "Open a tab in this space from the tab bar.".into() },
+                                    |(_, key, _)| {
+                                        let key = crate::keys::shortcut_label(&key);
+                                        if zh { format!("按 {key} 打开标签页。") } else { format!("Press {key} to open a tab.") }
+                                    },
+                                );
+                            (if zh { "此空间暂无标签页" } else { "No tabs in this space" }, hint)
+                        } else {
+                            let hint = crate::keys::listing().into_iter().find(|(section, _, action)| section == "global" && action == "space.new")
+                                .map_or_else(
+                                    || if zh { "一个空间把文件夹、终端和智能体集中在一起。".into() } else { "A space keeps a folder, its terminals, and its agents together.".into() },
+                                    |(_, key, _)| {
+                                        let key = crate::keys::shortcut_label(&key);
+                                        if zh { format!("按 {key} 新建空间。") } else { format!("Press {key} to create a space.") }
+                                    },
+                                );
+                            (if zh { "尚未打开空间" } else { "No space open" }, hint)
+                        };
                         let surface = c("surface");
                         let opacity = settings::get().terminal_opacity;
                         let radius = settings::z(pane.as_ref().and_then(|frame| frame.radius).unwrap_or_default());
@@ -5445,7 +5845,7 @@ impl AppWindow {
                                 .p(settings::z(12.0)).text_center().whitespace_normal()
                                 .when(opacity < 1.0, |d| d.bg(surface).rounded(radius))
                                 .child(div().text_size(settings::z(16.0)).font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(c("foreground")).child("No space open"))
+                                    .text_color(c("foreground")).child(title))
                                 .child(div().w_full().text_size(settings::z(13.0)).text_color(c("muted")).child(hint)))
                             .into_any_element()
                     }
@@ -5703,7 +6103,7 @@ impl AppWindow {
             let (w, h) = (span(o.size.width, viewport.width), span(o.size.height, viewport.height));
             let sized = |v: f32| v > 0.0 || o.kind != OverlayKind::Window;
             let content = match &o.layout {
-                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, rendered_dividers, cx),
+                Some(l) => self.render_node(l, &HashSet::new(), None, corners::Scope::Disabled, None, rendered_dividers, cx),
                 None => self.render_slot(&o.slot, cx),
             };
             let fit_toast = o.kind == OverlayKind::Toast && o.fit;
@@ -6494,7 +6894,8 @@ impl Render for AppWindow {
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
-        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, &mut rendered_dividers, cx);
+        let backdrop = (!self.chrome.window_blur && background.a == 1.).then_some(background);
+        let tree = self.render_node(self.shown_chrome(), &focused, None, scope, backdrop, &mut rendered_dividers, cx);
         let tree = self.window_frame(tree, window, cx);
         let overlays = self.render_overlays(window.viewport_size(), &mut rendered_dividers, cx);
         // GPUI drops a removed handle without sending its hover-leave callback.
@@ -6502,7 +6903,17 @@ impl Render for AppWindow {
         let tracker = self.float_tracker(cx);
         let win_tracker = self.window_tracker(cx);
         let pane_drag = self.pane_drag_layer(cx);
+        let this = cx.entity().downgrade();
         div()
+            // A press beside a `dismiss` window closes it, wherever it lands
+            // (even over an element that occludes the mouse, such as the title
+            // bar or a dialog), before the press bubbles to what is under it.
+            .on_paint(move |_, window, _| {
+                let this = this.clone();
+                window.observe_mouse_event(move |ev: &MouseDownEvent, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.dismiss_windows_beside(&ev.position, window, cx));
+                });
+            })
             .id("herdr")
             .track_focus(&self.focus)
             // `layout:<name>` key sections apply while that layout shows.
@@ -6558,7 +6969,9 @@ impl Render for AppWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| this.pointer = ev.position))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                this.pointer = ev.position;
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 this.drag_window(ev, window);
                 if this.drag.is_none() {
@@ -6648,7 +7061,7 @@ mod tests {
         assert_eq!(super::reconnect_wait(None, 100), (Duration::from_secs(1), None));
     }
 
-    use gpui::{div, point, px, size, Context, IntoElement, Render, TestAppContext, Window};
+    use gpui::{div, point, px, size, Context, IntoElement, MouseButton, Render, TestAppContext, Window};
     use gpui::prelude::*;
 
     #[test]
@@ -10626,5 +11039,51 @@ export default class Probe extends View { render() { return div().child("probe")
             "popup lost its left margin: left = {:?}",
             bounds.left(),
         );
+    }
+
+    /// A `dismiss` window closes on a press beside it; a press on it (or with
+    /// `dismiss` unset) keeps it. The Settings window works this way.
+    #[test]
+    fn dismiss_windows_close_on_a_press_beside() {
+        in_own_process("dismissing_windows_close_on_a_press_beside");
+    }
+
+    #[gpui::test]
+    fn dismissing_windows_close_on_a_press_beside(cx: &mut TestAppContext) {
+        use serde_json::json;
+        if !running_alone("dismissing_windows_close_on_a_press_beside") {
+            return;
+        }
+        let (view, cx) = open_window(cx, "unused", "export default () => null;", json!({"id":"test","type":"row","children":[]}));
+        cx.simulate_resize(size(px(1000.), px(600.)));
+        for (spec, beside_closes) in [
+            (json!({"kind": "window", "mod": "unused", "dismiss": true, "width": 400, "height": 300}), true),
+            (json!({"kind": "window", "mod": "unused", "width": 400, "height": 300}), false),
+        ] {
+            view.update_in(cx, |this, window, cx| {
+                this.open_overlay("probe".into(), spec.clone(), window, cx);
+            });
+            cx.run_until_parked();
+            // The first frame measures the window; the next centers it and
+            // registers the window's mouse observer.
+            for _ in 0..2 {
+                cx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                cx.run_until_parked();
+            }
+            let bounds = view.update_in(cx, |this, _, _| this.bounds.borrow().get("overlay:probe").copied()).expect("the window was never measured");
+            // A press inside the window keeps it open in both cases.
+            cx.simulate_mouse_down(bounds.origin + point(px(50.), px(50.)), MouseButton::Left, gpui::Modifiers::default());
+            view.update_in(cx, |this, _, _| {
+                assert!(this.overlays.iter().any(|o| o.id == "probe"), "a press inside closed the window");
+            });
+            // A press beside it closes it only when the spec asked (`dismiss`).
+            cx.simulate_mouse_down(point(px(20.), px(20.)), MouseButton::Left, gpui::Modifiers::default());
+            view.update_in(cx, |this, _, _| {
+                assert_eq!(this.overlays.iter().any(|o| o.id == "probe"), !beside_closes, "the press beside did the wrong thing");
+            });
+        }
     }
 }

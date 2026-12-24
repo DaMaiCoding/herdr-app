@@ -188,21 +188,7 @@ pub(super) fn write_file<'js>(
     let contents = if contents.is_string() {
         String::from_js(&ctx, contents)?.into_bytes()
     } else {
-        let bytes = TypedArray::<u8>::from_js(&ctx, contents).map_err(|_| {
-            Exception::throw_type(
-                &ctx,
-                "fs.writeFile(path, contents) expects a string or Uint8Array",
-            )
-        })?;
-        bytes
-            .as_bytes()
-            .ok_or_else(|| {
-                Exception::throw_type(
-                    &ctx,
-                    "fs.writeFile(path, contents) received a detached Uint8Array",
-                )
-            })?
-            .to_vec()
+        super::bytes::copy_uint8_array(&ctx, contents, "fs.writeFile(path, contents)")?
     };
     let grant = grant(&ctx, &path, Access::Write)?;
     let name = grant.describe();
@@ -389,6 +375,27 @@ pub(super) fn mkdir<'js>(
             dir.create_dir(&relative)
         };
         made.map_err(|error| message("create", &name, &error))
+    })
+}
+
+/// Moves a file or directory within the granted roots.
+///
+/// Both ends need write access: the move takes the source entry out of its
+/// directory as much as it puts the destination into its own. Each end is
+/// resolved through its own grant's directory handle, so neither can be
+/// redirected outside the root by the filesystem underneath.
+pub(super) fn rename<'js>(ctx: Ctx<'js>, from: String, to: String) -> JsResult<Promise<'js>> {
+    let source = grant(&ctx, &from, Access::Write)?;
+    let target = grant(&ctx, &to, Access::Write)?;
+    let from_name = source.describe();
+    let to_name = target.describe();
+    let (from_dir, from_relative) = source.into_parts();
+    let (to_dir, to_relative) = target.into_parts();
+
+    scheduler::blocking(&ctx, "fs.rename(from, to)", move || {
+        from_dir
+            .rename(&from_relative, &to_dir, &to_relative)
+            .map_err(|error| format!("cannot rename `{from_name}` to `{to_name}`: {error}"))
     })
 }
 

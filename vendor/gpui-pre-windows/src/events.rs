@@ -109,7 +109,7 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
@@ -392,7 +392,7 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
+    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
         self.state.hovered.set(false);
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
@@ -403,6 +403,34 @@ impl WindowsWindowInner {
                 .callbacks
                 .hovered_status_change
                 .set(Some(callback));
+        }
+        // HERDR: Tell GPUI the pointer left, like macOS and Linux do. Without
+        // this a hovered element (e.g. a mod window's island) never learns the
+        // mouse is gone and stays open after the cursor moves away. Skip it when
+        // the cursor merely crossed into the non-client area of the same window
+        // (the WM_NCMOUSELEAVE side of that edge), which is not a real exit.
+        let mut point = POINT { x: 0, y: 0 };
+        let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        let in_client = unsafe {
+            let _ = GetCursorPos(&mut point);
+            let _ = ScreenToClient(handle, &mut point);
+            let _ = GetClientRect(handle, &mut client);
+            point.x >= client.left
+                && point.x < client.right
+                && point.y >= client.top
+                && point.y < client.bottom
+        };
+        if !in_client
+            && let Some(mut func) = self.state.callbacks.input.take()
+        {
+            let scale_factor = self.state.scale_factor.get();
+            let input = PlatformInput::MouseExited(MouseExitEvent {
+                position: logical_point(point.x as f32, point.y as f32, scale_factor),
+                pressed_button: None,
+                modifiers: current_modifiers(),
+            });
+            func(input);
+            self.state.callbacks.input.set(Some(func));
         }
 
         Some(0)
