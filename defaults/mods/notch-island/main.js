@@ -453,18 +453,28 @@ function wrapNoticeText(text, size, bold, maxW) {
 // The island outline: a rectangle with flared shoulders at the top and a
 // rounded bottom. At t = 1 it is the docked notch; t = 0 is a rounded rect of
 // `roundRadius`.
-function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t, nTop = 12, nArc = 14) {
+function morphPolygon(x, y, w, h, flare, flareH, notchRadius, roundRadius, t, nTop = 16, nArc = 18) {
   t = clamp(t, 0, 1);
   const baseR = clamp(roundRadius, 0, Math.min(h * 0.5, w * 0.5));
   const botR = baseR + (notchRadius - baseR) * t;
   const topR = baseR * (1 - t);
   const wingMax = flare * t;
   const fh = Math.min(flareH * t, h * 0.5);
-  const rows = [];
   const topZone = clamp(Math.max(fh, topR, 0.5), 0.5, h);
-  const n = nTop;
-  for (let i = 0; i <= n; i++) {
-    const d = (topZone * i) / n;
+  // Sample the rounded top corner evenly in arc angle and the flared shoulder
+  // evenly in depth. Both curves are steep next to the top edge, so evenly
+  // spaced rows leave one long chord there that reads as a chamfer.
+  const ds = [0];
+  if (topR > 0.5) for (let i = 1; i <= nTop; i++) ds.push(topR * (1 - Math.cos((i / nTop) * (PI / 2))));
+  if (fh > 0.5) for (let i = 1; i <= nTop; i++) ds.push(Math.min(topZone, (fh * i) / nTop));
+  ds.push(topZone);
+  ds.sort((a, b) => a - b);
+  const rows = [];
+  let lastD = -Infinity;
+  for (const sample of ds) {
+    const d = clamp(sample, 0, topZone);
+    if (d - lastD < 0.02) continue;
+    lastD = d;
     let inset = 0;
     if (topR > 0.5 && d < topR) {
       const q = topR * topR - (topR - d) * (topR - d);
@@ -2358,8 +2368,8 @@ export default class NotchIsland extends View {
         sp.radius + dd,
         sp.roundR + dd,
         sp.t,
-        8,
-        8,
+        10,
+        12,
       );
       let path = null;
       try {

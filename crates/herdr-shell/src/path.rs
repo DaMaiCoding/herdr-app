@@ -46,6 +46,13 @@ fn command_point(args: &[Bridged], offset: usize, bounds: Bounds<Pixels>) -> Opt
     ))
 }
 
+fn axis_aligned(from: Point<Pixels>, to: Point<Pixels>) -> bool {
+    const EPSILON: f32 = 0.01;
+    let dx = (to.x.as_f32() - from.x.as_f32()).abs();
+    let dy = (to.y.as_f32() - from.y.as_f32()).abs();
+    dx <= EPSILON || dy <= EPSILON
+}
+
 pub(crate) struct NativePath {
     fill: bool,
     background: BackgroundSpec,
@@ -114,9 +121,61 @@ impl NativePath {
         Some(background.opacity(self.background.opacity))
     }
 
+    /// Whether the path is drawn only with horizontal and vertical line
+    /// segments. Those edges stay crisp when snapped to the device pixel
+    /// grid; curved or diagonal outlines are left at subpixel coordinates so
+    /// the rasterizer can antialias them (snapping every vertex of a curve
+    /// moves it up to half a pixel off the outline, turning it into a
+    /// visible staircase).
+    fn pixel_snaps(&self, bounds: Bounds<Pixels>) -> bool {
+        let mut start: Option<Point<Pixels>> = None;
+        let mut current: Option<Point<Pixels>> = None;
+        for command in &self.commands {
+            let SpecOp::Method(name, args) = command else {
+                continue;
+            };
+            match *name {
+                "move_to" => {
+                    let Some(to) = command_point(args, 0, bounds) else {
+                        return true;
+                    };
+                    start = Some(to);
+                    current = Some(to);
+                }
+                "line_to" => {
+                    let (Some(from), Some(to)) = (current, command_point(args, 0, bounds)) else {
+                        return true;
+                    };
+                    if !axis_aligned(from, to) {
+                        return false;
+                    }
+                    current = Some(to);
+                }
+                "close" => {
+                    if let (Some(from), Some(to)) = (current, start)
+                        && !axis_aligned(from, to)
+                    {
+                        return false;
+                    }
+                    current = start;
+                }
+                "dash_array" => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
     fn build(&self, bounds: Bounds<Pixels>, window: &Window) -> Option<gpui::Path> {
+        let snap = self.pixel_snaps(bounds);
         let command_point = |args: &[Bridged], offset, bounds| {
-            command_point(args, offset, bounds).map(|p| p.map(|c| window.pixel_snap(c)))
+            command_point(args, offset, bounds).map(|p| {
+                if snap {
+                    p.map(|c| window.pixel_snap(c))
+                } else {
+                    p
+                }
+            })
         };
         let mut builder = if self.fill {
             gpui::PathBuilder::fill()
