@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "palette": [
+    { "title": "Voice typing: turn on", "command": "mod.open", "args": { "name": "voice" }, "words": "voice dictation mic speech whisper" }
+  ]
+}
