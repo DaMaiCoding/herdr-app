@@ -148,7 +148,7 @@ export default class Voice extends View {
   init(_props, cx) {
     const p = props() ?? {};
     if (checking()) return;
-    if (p.terminal) this.take(cx, p);
+    if (p.take) this.take(cx, p);
     else if (p.listen) this.listen(cx);
     else { // opened by name: (re)open the window that listens. Herdr reopens it on every start.
       openOverlay({ mod: "voice", key: "voice", keep: true, kind: "window", frame: "none", width: 2, height: 2, at: { x: 0, y: 0 }, props: { listen: true } });
@@ -184,7 +184,7 @@ export default class Voice extends View {
     if (now - first > 1300 || now - second > 220) return run("terminal.send_key", { keys: "space" });
     // Open the pill at the bottom center, and take back the three spaces typed so far.
     const { terminal } = focused(), { zoom } = settings(), size = window.viewport_size(), width = Math.min(640, size.width / zoom - 16), height = 210;
-    openOverlay({ mod: "voice", kind: "window", frame: "none", width, height, at: { x: (size.width - width * zoom) / 2, y: size.height - (height + 8) * zoom }, props: { terminal } });
+    openOverlay({ mod: "voice", kind: "window", frame: "none", width, height, at: { x: (size.width - width * zoom) / 2, y: size.height - (height + 8) * zoom }, props: { terminal, take: true } });
     heard = now;
     for (let i = 0; i < 3; i++) run("terminal.send_key", { keys: "backspace", terminal });
   }
