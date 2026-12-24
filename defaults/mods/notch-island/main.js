@@ -100,7 +100,6 @@ const ND_BODY_EXTRA = 1.5;
 const ND_GAP_BODY = 3;
 const ND_GAP_FOOTER = 8;
 const ND_FOOTER_H = 16;
-const ND_DOT_R = 3.5;
 const ND_TITLE_LH = 1.32;
 const ND_BODY_LH = 1.36;
 
@@ -2610,25 +2609,18 @@ export default class NotchIsland extends View {
         );
       });
     }
-    // Footer: status dot + label on the left, "click again to open" on the right.
+    // Footer: level label on the left (plain text like the session rows and
+    // the compact notice), "click again to open" on the right.
     const footTop = h - layout.padBottom - ND_FOOTER_H * s;
-    const footCy = footTop + (ND_FOOTER_H * s) / 2;
-    const dotR = ND_DOT_R * s;
-    const haloR = dotR * 1.9;
-    els.push(
-      div().absolute().left(layout.textX + dotR - haloR).top(footCy - haloR).size(haloR * 2).rounded(haloR).bg(st.badge + "40"),
-    );
-    els.push(div().absolute().left(layout.textX).top(footCy - dotR).size(dotR * 2).rounded(dotR).bg(st.badge));
     els.push(
       div()
         .absolute()
-        .left(layout.textX + dotR * 2 + 6 * s)
+        .left(layout.textX)
         .top(footTop)
         .h(ND_FOOTER_H * s)
         .flex()
         .items_center()
         .text_size(layout.footFs)
-        .font_bold()
         .text_color(st.badge)
         .whitespace_nowrap()
         .child(st.label),
