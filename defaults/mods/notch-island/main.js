@@ -1904,7 +1904,7 @@ export default class NotchIsland extends View {
     }
     const at = Date.now();
     let next = null;
-    if (raw) {
+    if (raw != null) {
       let j;
       let parsed = true;
       try {
@@ -1936,6 +1936,10 @@ export default class NotchIsland extends View {
           };
         }
       }
+    } else if (this.voice && at - this.voice.ts <= 2500) {
+      // A write in progress can leave the file momentarily empty or absent:
+      // keep the take on screen instead of dropping the pill and back.
+      next = this.voice;
     }
     this.voiceNextAt = at + (next ? 45 : missing ? 250 : 120);
     const sig = next
