@@ -118,11 +118,8 @@ const LEVEL = {
 };
 
 // Voice typing pill: the voice mod writes data/voice-state.json on every
-// update; the island shows it as a wide pill with a level meter and the
-// words so far, ahead of notices and hover expansion.
-const VOICE_W = 420;
-const VOICE_H = 46;
-const VOICE_SPIN = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
+// update; the island shows it in the same capsule as a notice (mic icon,
+// words so far, phase label), ahead of notices and hover expansion.
 const VOICE_PHASES = {
   starting: { label: "启动中", color: "#F5A524" },
   listening: { label: "聆听中", color: "#E5484D" },
@@ -304,6 +301,11 @@ function normalizeConfig(raw) {
     // The display the island docks to, by device name (e.g. \\.\DISPLAY18).
     display: typeof src.display === "string" && src.display ? src.display : null,
   };
+}
+
+// The compact notice capsule's size, which the voice pill matches.
+function capsuleSize(d) {
+  return { w: d.nw + 36 * d.s, h: d.nh };
 }
 
 function deriveDims(cfg) {
@@ -659,7 +661,7 @@ export default class NotchIsland extends View {
   baseEnvW() {
     const d = this.dims;
     const s = d.s;
-    return Math.max(d.cw, d.ew, VOICE_W * s, 300 * s, d.nw + 36 * s);
+    return Math.max(d.cw, d.ew, 300 * s, capsuleSize(d).w);
   }
 
   baseEnvH() {
@@ -1121,8 +1123,9 @@ export default class NotchIsland extends View {
     let w = this.dims.cw;
     let h = this.dims.ch;
     if (this.voice) {
-      w = VOICE_W * this.dims.s;
-      h = VOICE_H * this.dims.s;
+      const c = capsuleSize(this.dims);
+      w = c.w;
+      h = c.h;
     } else if (this.notice) {
       if (this.noticeDetail && this.noticeLayout) {
         w = this.noticeLayout.width;
@@ -1942,9 +1945,7 @@ export default class NotchIsland extends View {
       next = this.voice;
     }
     this.voiceNextAt = at + (next ? 45 : missing ? 250 : 120);
-    const sig = next
-      ? `${next.phase}|${next.error}|${next.preview}|${next.text}|${next.levels.map((v) => Math.round(v * 100)).join(",")}`
-      : "";
+    const sig = next ? `${next.phase}|${next.error}|${next.preview}|${next.text}` : "";
     if (sig === this.voiceSig) return false;
     this.voiceSig = sig;
     this.voice = next;
@@ -2203,9 +2204,6 @@ export default class NotchIsland extends View {
               }
             }
             dirty = true;
-          }
-          if (voiceOn && (this.voice.phase === "starting" || this.voice.phase === "finishing")) {
-            dirty = true; // spins the mic/status glyph even when the file text is unchanged
           }
           if (!this.hidden) {
             if (this.snapAnim) {
@@ -2798,17 +2796,19 @@ export default class NotchIsland extends View {
     const phase = v.phase;
     const info = VOICE_PHASES[phase] ?? VOICE_PHASES.starting;
     const accent = info.color;
-    const iconSize = 18 * s;
-    const meterX = 36 * s;
-    const meterW = 58 * s;
-    const gap = 8 * s;
-    const right = 12 * s;
+    // Same slots as a compact notice: icon on the left, title in the middle,
+    // status label on the right.
+    const compact = h < 38 * s;
+    const iconSize = compact ? 18 * s : 22;
+    const badgeCx = (compact ? 8 * s : 10) + (compact ? 10 : 13) * s;
+    const left = badgeCx - iconSize / 2;
+    const right = compact ? 12 * s : 14;
+    const gap = compact ? 6 * s : 10;
     const statusFs = Math.max(10 * s, 8);
     const statusW = textWidth(info.label, statusFs, false);
-    const tx = meterX + meterW + gap;
-    const textW = Math.max(20 * s, w - right - statusW - gap - tx);
-    const titleFs = Math.max(12 * s, 9.5);
-    const bars = phase === "starting" || phase === "listening";
+    const tx = left + iconSize + gap;
+    const textW = Math.max(20, w - right - statusW - gap - tx);
+    const titleFs = compact ? Math.max(10.5 * s, 9) : Math.max(13 * s, 10);
     let text = "";
     if (phase === "listening") text = v.preview || "正在聆听…";
     else if (phase === "starting") text = "正在启动麦克风…";
@@ -2819,44 +2819,16 @@ export default class NotchIsland extends View {
     const fitted = fitTail(text, titleFs, true, Math.max(8, textW - 4 * s));
     const dimText = phase === "starting" || (phase === "listening" && !v.preview) || (phase === "finishing" && !v.preview);
     const textColor = phase === "error" ? accent : dimText ? p.dim : p.fg;
-
-    const els = [
+    return [
       div()
         .absolute()
-        .left(12 * s)
+        .left(left)
         .top((h - iconSize) / 2)
         .size(iconSize)
         .flex()
         .items_center()
         .justify_center()
         .child(svg("mods/notch-island/mic.svg").size(iconSize).flex_none().text_color(accent)),
-    ];
-    if (bars) {
-      const meter = h_flex().absolute().left(meterX).top(0).h(h).w(meterW).gap(2 * s).items_center().justify_center();
-      for (let i = 0; i < 12; i++) {
-        const l = v.levels?.[i] ?? 0;
-        meter.child(div().id(`voice-bar-${i}`).w(3 * s).h((3 + Math.round(l * 17)) * s).rounded(1.5 * s).bg(accent));
-      }
-      els.push(meter);
-    } else {
-      const glyph = phase === "finishing" ? VOICE_SPIN[Math.floor(Date.now() / 80) % VOICE_SPIN.length] : phase === "error" ? "!" : "✓";
-      els.push(
-        div()
-          .absolute()
-          .left(meterX)
-          .top(0)
-          .w(meterW)
-          .h(h)
-          .flex()
-          .items_center()
-          .justify_center()
-          .text_size(Math.max(16 * s, 11))
-          .font_bold()
-          .text_color(accent)
-          .child(glyph),
-      );
-    }
-    els.push(
       div()
         .absolute()
         .left(tx)
@@ -2868,8 +2840,6 @@ export default class NotchIsland extends View {
         .justify_center()
         .overflow_hidden()
         .child(div().text_size(titleFs).font_bold().text_color(textColor).whitespace_nowrap().child(fitted)),
-    );
-    els.push(
       div()
         .absolute()
         .right(right)
@@ -2881,8 +2851,7 @@ export default class NotchIsland extends View {
         .text_color(accent)
         .whitespace_nowrap()
         .child(info.label),
-    );
-    return els;
+    ];
   }
 
   island(id) {
