@@ -69,8 +69,6 @@ jobs:
           - { target: linux-x86_64, runner: ubuntu-22.04 }
           - { target: linux-aarch64, runner: ubuntu-22.04-arm }
           - { target: macos-aarch64, runner: macos-15 }
-          # Cross-build on Apple Silicon; verify the Intel binary under Rosetta.
-          - { target: macos-x86_64, rust_target: x86_64-apple-darwin, runner: macos-15 }
           - { target: windows-x86_64, runner: windows-2022 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -123,16 +121,6 @@ jobs:
         run: scripts/ci-sources restore
       - name: Build and pack
         run: scripts/package ${{ matrix.rust_target }}
-      - name: Verify Intel macOS binary under Rosetta
-        if: matrix.target == 'macos-x86_64'
-        run: |
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-          tar -xzf "dist/herdr-app-${{ matrix.target }}.tar.gz" -C "$tmp"
-          bin="$tmp/Herdr.app/Contents/MacOS/Herdr"
-          lipo -verify_arch x86_64 "$bin"
-          if lipo -verify_arch arm64 "$bin"; then exit 1; fi
-          arch -x86_64 "$bin" --version
       - name: Verify release notices
         run: |
           archive="dist/herdr-app-${{ matrix.target }}.tar.gz"
@@ -244,7 +232,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        target: [macos-aarch64, macos-x86_64]
+        target: [macos-aarch64]
     environment: release
     runs-on: macos-15
     timeout-minutes: 15
@@ -280,7 +268,6 @@ jobs:
       matrix:
         include:
           - { target: macos-aarch64, dmg: Herdr.dmg }
-          - { target: macos-x86_64, dmg: Herdr-x86_64.dmg }
     environment: release
     runs-on: macos-15
     timeout-minutes: 40
