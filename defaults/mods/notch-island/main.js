@@ -119,13 +119,14 @@ const LEVEL = {
 
 // Voice typing pill: the voice mod writes data/voice-state.json on every
 // update; the island shows it in the same capsule as a notice (mic icon,
-// words so far, phase label), ahead of notices and hover expansion.
+// animation, phase label), ahead of notices and hover expansion.
+const VOICE_SPIN = [..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"];
 const VOICE_PHASES = {
-  starting: { label: "启动中", color: "#F5A524" },
-  listening: { label: "聆听中", color: "#E5484D" },
-  finishing: { label: "识别中", color: "#4AA8FF" },
-  done: { label: "已输入", color: "#30D158" },
-  error: { label: "失败", color: "#FF453A" },
+  starting: { label: "启动中", color: "#8A8F98" },
+  listening: { label: "聆听中", color: "#2E9BF0" },
+  finishing: { label: "识别中", color: "#7E6DF2" },
+  done: { label: "已输入", color: "#2FB35F" },
+  error: { label: "失败", color: "#F0645A" },
 };
 
 const SETTINGS_DARK = {
@@ -1945,7 +1946,9 @@ export default class NotchIsland extends View {
       next = this.voice;
     }
     this.voiceNextAt = at + (next ? 45 : missing ? 250 : 120);
-    const sig = next ? `${next.phase}|${next.error}|${next.preview}|${next.text}` : "";
+    const sig = next
+      ? `${next.phase}|${next.error}|${next.preview}|${next.text}|${next.levels.map((v) => Math.round(v * 100)).join(",")}`
+      : "";
     if (sig === this.voiceSig) return false;
     this.voiceSig = sig;
     this.voice = next;
@@ -2204,6 +2207,9 @@ export default class NotchIsland extends View {
               }
             }
             dirty = true;
+          }
+          if (voiceOn && (this.voice.phase === "starting" || this.voice.phase === "finishing")) {
+            dirty = true; // spins the glyph even while the file text is unchanged
           }
           if (!this.hidden) {
             if (this.snapAnim) {
@@ -2788,11 +2794,10 @@ export default class NotchIsland extends View {
     return els;
   }
 
-  // The voice pill's contents: mic glyph, loudness meter (or phase glyph),
-  // the live preview / final text (tail kept in view) and a status label.
+  // The voice pill's contents: mic glyph, animation (loudness meter or phase
+  // glyph) and a status label. The middle never shows text: the bar below does.
   voiceEl(w, h, v) {
     const s = this.dims.s;
-    const p = this.pal;
     const phase = v.phase;
     const info = VOICE_PHASES[phase] ?? VOICE_PHASES.starting;
     const accent = info.color;
@@ -2808,18 +2813,8 @@ export default class NotchIsland extends View {
     const statusW = textWidth(info.label, statusFs, false);
     const tx = left + iconSize + gap;
     const textW = Math.max(20, w - right - statusW - gap - tx);
-    const titleFs = compact ? Math.max(10.5 * s, 9) : Math.max(13 * s, 10);
-    let text = "";
-    if (phase === "listening") text = v.preview || "正在聆听…";
-    else if (phase === "starting") text = "正在启动麦克风…";
-    else if (phase === "finishing") text = v.preview || "识别中…";
-    else if (phase === "done") text = v.text || v.preview || "已输入";
-    else text = v.error || "语音输入失败";
-    text = text.replace(/\s+/g, " ").trim();
-    const fitted = fitTail(text, titleFs, true, Math.max(8, textW - 4 * s));
-    const dimText = phase === "starting" || (phase === "listening" && !v.preview) || (phase === "finishing" && !v.preview);
-    const textColor = phase === "error" ? accent : dimText ? p.dim : p.fg;
-    return [
+    const bars = phase === "listening";
+    const els = [
       div()
         .absolute()
         .left(left)
@@ -2829,17 +2824,35 @@ export default class NotchIsland extends View {
         .items_center()
         .justify_center()
         .child(svg("mods/notch-island/mic.svg").size(iconSize).flex_none().text_color(accent)),
-      div()
-        .absolute()
-        .left(tx)
-        .top(0)
-        .w(textW)
-        .h(h)
-        .flex()
-        .items_center()
-        .justify_center()
-        .overflow_hidden()
-        .child(div().text_size(titleFs).font_bold().text_color(textColor).whitespace_nowrap().child(fitted)),
+    ];
+    if (bars) {
+      const meter = h_flex().absolute().left(tx).top(0).w(textW).h(h).gap(2 * s).items_center().justify_center();
+      for (let i = 0; i < 12; i++) {
+        const l = v.levels?.[i] ?? 0;
+        meter.child(div().id(`voice-bar-${i}`).w(3 * s).h((3 + Math.round(l * 17)) * s).rounded(1.5 * s).bg(accent));
+      }
+      els.push(meter);
+    } else {
+      const glyph = phase === "starting" || phase === "finishing"
+        ? VOICE_SPIN[Math.floor(Date.now() / 80) % VOICE_SPIN.length]
+        : phase === "error" ? "!" : "✓";
+      els.push(
+        div()
+          .absolute()
+          .left(tx)
+          .top(0)
+          .w(textW)
+          .h(h)
+          .flex()
+          .items_center()
+          .justify_center()
+          .text_size(Math.max(16 * s, 11))
+          .font_bold()
+          .text_color(accent)
+          .child(glyph),
+      );
+    }
+    els.push(
       div()
         .absolute()
         .right(right)
@@ -2851,7 +2864,8 @@ export default class NotchIsland extends View {
         .text_color(accent)
         .whitespace_nowrap()
         .child(info.label),
-    ];
+    );
+    return els;
   }
 
   island(id) {

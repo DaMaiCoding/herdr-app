@@ -23,9 +23,19 @@ const LOST = 700;     // ms without a key repeat: you let go, but another window
 const TAIL = 350;     // ms recorded after you let go: the end of the last word
 const SECOND = 32000; // bytes of audio: 16 kHz, 16 bit, mono
 const MOST = 8e6;     // bytes Herdr sends or saves in one go (8 MiB, really): 4 minutes
-const SOUND_PEAK = 64; // int16 amplitude that counts as sound, not a silent/denied microphone
+const SOUND_PEAK = 400; // int16 amplitude that counts as speech, not silence or a steady device hum (peak ~330)
 const SILENT_STOP = 8000; // ms of a click-started take with no sound before it gives up
 const NO_MIC_SOUND = "没有检测到麦克风声音：请检查系统麦克风权限或输入设备";
+const PREVIEW_MIN = SECOND * 0.9; // bytes of new audio before the first live preview
+const PREVIEW_STEP = SECOND * 0.35; // bytes of new audio between two live previews
+const PREVIEW_MAX = SECOND * 6; // bytes of uncommitted audio before the window is cut at a pause
+const VOICE_COLOR = {
+  starting: "#8A8F98",
+  listening: "#2E9BF0",
+  finishing: "#7E6DF2",
+  done: "#2FB35F",
+  error: "#F0645A",
+};
 
 let listener = null;  // the copy that listens for Space
 let heard = 0;        // when the Space held for a take last repeated; 0 when none is held
@@ -205,6 +215,22 @@ function peakOf(bytes) {
   return peak;
 }
 
+// Where to end a long preview window: the quietest 30 ms frame near its end,
+// so a stretch of speech is cut at a pause instead of in the middle of a word.
+function pauseSplit(wav, from, to) {
+  const frame = 960; // 30 ms at 16 kHz, 16-bit mono
+  const lo = Math.max(from + SECOND, to - SECOND * 1.6);
+  const hi = to - frame - 160;
+  if (hi <= lo) return to;
+  let best = to, bestPeak = Infinity, maxPeak = 1;
+  for (let p = lo; p <= hi; p += frame) {
+    const pk = peakOf(wav.subarray(p, p + frame));
+    if (pk > maxPeak) maxPeak = pk;
+    if (pk < bestPeak) { bestPeak = pk; best = p + frame; }
+  }
+  return bestPeak <= Math.max(180, maxPeak * 0.18) ? best : to;
+}
+
 export default class Voice extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -308,9 +334,11 @@ export default class Voice extends View {
         const { socket, header } = await openMic(cx, c);
         this.mic = socket;
         this.audio.push(header);
+        this.audioBytes = header.length;
         cx.spawn((cx) => this.follow(cx, c));
         for (let chunk; (chunk = await socket.read(65536).catch(() => null)); ) {
           this.audio.push(chunk);
+          this.audioBytes += chunk.length;
           if (peakOf(chunk) > SOUND_PEAK) this.soundAt = Date.now();
           this.levels = [...this.levels.slice(1), loudness(chunk)];
         }
@@ -373,16 +401,33 @@ export default class Voice extends View {
     this.publishState();
   }
 
-  // The words so far. After 15 s they are kept and only what follows is heard again: the final text waits for a preview under way.
+  // The words so far, while you speak. Only the uncommitted tail is sent (at
+  // most PREVIEW_MAX, cut at a pause), so the preview keeps moving instead of
+  // falling further behind with every request. An empty answer clears the tail
+  // rather than leaving an old guess on screen.
   async follow(cx, c) {
     await startServer(cx, c);
-    for (let from = 44, before = ""; !this.released; await cx.sleep(150)) {
-      if (!this.soundAt) continue; // silence: don't let Whisper invent preview words
+    let from = 44, before = "", asked = 0;
+    while (!this.released) {
+      await cx.sleep(120);
+      if (this.released || !this.soundAt) continue; // silence: no invented preview words
+      const len = this.audioBytes ?? 0;
+      if (len - from < PREVIEW_MIN || len - asked < PREVIEW_STEP) continue;
       const wav = join(this.audio);
-      if (wav.length - from < SECOND) continue;
-      const words = await transcribe(c, join([wav.subarray(0, 44), wav.subarray(from)])).catch(() => "");
-      if (words) this.preview = before + words;
-      if (wav.length - from > 15 * SECOND) { before = `${this.preview} `; from = wav.length; }
+      let to = wav.length, split = from;
+      if (to - from >= PREVIEW_MAX) {
+        split = pauseSplit(wav, from, to);
+        to = split;
+      }
+      asked = wav.length;
+      let words = null;
+      try {
+        words = await transcribe(c, join([wav.subarray(0, 44), wav.subarray(from, to)]));
+      } catch {}
+      if (this.released) break;
+      if (words == null) continue; // the request failed: keep the last words
+      this.preview = [before, words].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+      if (split > from) { before = this.preview; from = split; asked = 0; }
     }
   }
 
@@ -422,11 +467,13 @@ export default class Voice extends View {
     const t = theme();
     const bars = () => h_flex().h(18).gap(2).items_center().children(this.levels.map((l, i) =>
       div().id(`bar-${i}`).w(3).rounded(1).bg(color).h(3 + Math.round(l * 15)).transition("height", { duration: 90 })));
-    const [color, period, sign, words] = this.done ? ["#30a46c", 900, () => div().child("✓"), "Typed"]
-      : this.released ? [t.accent, 700, () => div().frames([..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"], 80), this.keys.includes("enter") ? "Finishing… then Enter" : "Finishing…"]
-      : this.audio.length ? ["#e5484d", 1100, bars, this.preview || (this.manual ? "Listening · click the mic to finish" : "Listening · let go to finish")]
-      : ["#f5a524", 500, bars, this.manual ? "Starting mic…" : "Starting mic… keep holding"];
-    return v_flex().id("voice").size_full().justify_end().track_focus(this.keyboard)
+    const [color, period, sign, words] = this.error ? [VOICE_COLOR.error, 900, () => div().child("!"), this.error]
+      : this.done ? [VOICE_COLOR.done, 900, () => div().child("✓"), "已输入"]
+      : this.released ? [VOICE_COLOR.finishing, 700, () => div().frames([..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"], 80), this.keys.includes("enter") ? "识别中… 随后回车" : "识别中…"]
+      : this.audio.length ? [VOICE_COLOR.listening, 1100, bars, this.preview || (this.manual ? "聆听中 · 点击麦克风结束" : "聆听中 · 松开结束")]
+      : [VOICE_COLOR.starting, 500, bars, this.manual ? "正在启动麦克风…" : "正在启动麦克风… 请按住"];
+    const maxWords = Math.max(80, Math.min(520, window.viewport_size().width / settings().zoom - 120));
+    return v_flex().id("voice").size_full().justify_end().items_center().track_focus(this.keyboard)
       .on_key_down((e, cx) => {
         cx.stop_propagation();
         if (e.key === "escape") closeOverlay(props().overlay);
@@ -434,9 +481,9 @@ export default class Voice extends View {
         else if (!e.is_held && (e.key !== "space" || this.keys.length)) this.keys.push(e.keystroke); // (the text ends with a space already)
       })
       .on_key_up((e) => { if (e.key === "space" && !this.manual) this.release(); })
-      .child(h_flex().relative().px(12).py(6).gap(8).items_end().rounded(15).bg(t.popover).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
-        .child(div().absolute().inset_0().rounded(15).bg(color).loop("opacity", { from: 0.08, to: 0.25, period }))
+      .child(h_flex().relative().px(12).py(6).gap(8).items_center().rounded(15).bg(t.popover).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
+        .child(div().absolute().inset_0().rounded(15).bg(color).loop("opacity", { from: 0.06, to: 0.16, period }))
         .child(div().flex_none().text_color(color).child(sign()))
-        .child(v_flex().flex_1().max_h(195).overflow_hidden().justify_end().child(words)));
+        .child(div().max_w(maxWords).max_h(195).overflow_hidden().child(words)));
   }
 }
