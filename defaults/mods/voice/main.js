@@ -17,7 +17,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { Buffer } from "buffer";
 import net from "net";
 import * as fs from "fs/promises";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, props, readTextFile, run, settings, theme, window as app, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, props, readTextFile, run, setShared, settings, theme, window as app, writeTextFile } from "herdr";
 
 const LOST = 700;     // ms without a key repeat: you let go, but another window got the key-up
 const TAIL = 350;     // ms recorded after you let go: the end of the last word
@@ -26,6 +26,8 @@ const MOST = 8e6;     // bytes Herdr sends or saves in one go (8 MiB, really): 4
 
 let listener = null;  // the copy that listens for Space
 let heard = 0;        // when the Space held for a take last repeated; 0 when none is held
+let active = null;    // the take open now, from click or Space
+let sharedPhase = ""; // last phase published to the status bar mic button
 let firstMic;         // Windows: its name
 
 const complain = (e) => notify({ title: "Voice typing", body: String(e?.message ?? e), level: "error" });
@@ -54,6 +56,19 @@ async function flushVoice() {
 function publishVoice(state) {
   voiceText = JSON.stringify({ v: 1, ts: Date.now(), ...state });
   flushVoice();
+}
+
+// The mic button in my-status reads this, so it can highlight while a take is on.
+function setVoicePhase(phase) {
+  if (phase === sharedPhase) return;
+  sharedPhase = phase;
+  try { setShared("voice.phase", phase); } catch {}
+}
+
+// Open the take window: at the bottom center, same size for Space and the mic button.
+function showTake(terminal, manual) {
+  const { zoom } = settings(), size = window.viewport_size(), width = Math.min(640, size.width / zoom - 16), height = 210;
+  openOverlay({ mod: "voice", kind: "window", frame: "none", width, height, at: { x: (size.width - width * zoom) / 2, y: size.height - (height + 8) * zoom }, props: { terminal, take: true, manual } });
 }
 
 // ~/.herdr-voice/config.json: the installer writes the paths; README.md explains the rest.
@@ -158,6 +173,9 @@ export default class Voice extends View {
 
   listen(cx) {
     listener = this;
+    active = null;
+    sharedPhase = "";
+    setVoicePhase("idle");
     cx.spawn(async (cx) => { // find the mic and load the model now, so the first take is quick
       try {
         await bindSpace();
@@ -169,8 +187,13 @@ export default class Voice extends View {
     this.times = [0, 0, 0]; // of the last three Spaces
     cx.spawn(async () => {
       for (;;) {
-        await nextCommand();
-        try { this.space(); } catch (e) { complain(e); } // whatever happens, keep listening
+        const cmd = await nextCommand();
+        try {
+          if (cmd === "toggle") this.toggle();
+          else if (cmd === "start") this.startTake();
+          else if (cmd === "stop") { if (active && !active.released) active.release(); }
+          else this.space();
+        } catch (e) { complain(e); } // whatever happens, keep listening
       }
     });
   }
@@ -178,19 +201,38 @@ export default class Voice extends View {
   // Space was pressed, or repeats because it's held.
   space() {
     const now = Date.now(), [first, second] = this.times;
-    if (heard) { heard = now; return; } // a take is on, and the pill doesn't have the keyboard (yet)
+    if (heard || (active && !active.released)) { heard = now; return; } // a take is on, and the pill doesn't have the keyboard (yet)
     this.times = [...this.times.slice(1), now];
     // Held: the press, a pause of 225 ms to a second, then repeats every 30 to 90 ms.
     if (now - first > 1300 || now - second > 220) return run("terminal.send_key", { keys: "space" });
     // Open the pill at the bottom center, and take back the three spaces typed so far.
-    const { terminal } = focused(), { zoom } = settings(), size = window.viewport_size(), width = Math.min(640, size.width / zoom - 16), height = 210;
-    openOverlay({ mod: "voice", kind: "window", frame: "none", width, height, at: { x: (size.width - width * zoom) / 2, y: size.height - (height + 8) * zoom }, props: { terminal, take: true } });
+    const { terminal } = focused();
+    showTake(terminal, false);
     heard = now;
     for (let i = 0; i < 3; i++) run("terminal.send_key", { keys: "backspace", terminal });
   }
 
+  // The status bar mic button: start a take, or finish the one that is listening.
+  toggle() {
+    if (active) {
+      if (!active.released) active.release();
+      return;
+    }
+    this.startTake();
+  }
+
+  startTake() {
+    if (active || heard) return;
+    const { terminal } = focused();
+    if (!terminal) { complain(new Error("No terminal focused")); return; }
+    heard = Date.now();
+    showTake(terminal, true);
+  }
+
   // One take, from the hold until the text is in.
-  take(cx, { terminal, overlay }) {
+  take(cx, { terminal, overlay, manual }) {
+    active = this;
+    this.manual = !!manual;
     this.keyboard = cx.focus_handle();
     this.keyboard.focus();
     this.terminal = terminal;
@@ -203,7 +245,7 @@ export default class Voice extends View {
     this.started = true;
     this.publishState();
     cx.timer.every(50, (cx) => {
-      if (Date.now() - heard > LOST) this.release();
+      if (!this.manual && Date.now() - heard > LOST) this.release();
       if (Date.now() - this.released > TAIL) this.mic?.close();
       this.publishState();
       cx.notify();
@@ -252,6 +294,7 @@ export default class Voice extends View {
   publishState() {
     if (!this.started) return;
     const phase = this.error ? "error" : this.done ? "done" : this.released ? "finishing" : this.audio && this.audio.length ? "listening" : "starting";
+    setVoicePhase(phase);
     publishVoice({
       phase,
       levels: (this.levels ?? []).map((l) => Math.max(0, Math.min(1, Number(l) || 0))),
@@ -304,7 +347,9 @@ export default class Voice extends View {
   async close(cx) {
     this.mic?.close();
     if (this.keyboard) this.release();
+    if (active === this) active = null;
     publishVoice({ phase: "idle", levels: [], preview: "", text: "", terminal: null, error: "" });
+    setVoicePhase("idle");
     if (this !== listener) return;
     listener = null;
     await cx.sleep(100);
@@ -318,8 +363,8 @@ export default class Voice extends View {
       div().id(`bar-${i}`).w(3).rounded(1).bg(color).h(3 + Math.round(l * 15)).transition("height", { duration: 90 })));
     const [color, period, sign, words] = this.done ? ["#30a46c", 900, () => div().child("✓"), "Typed"]
       : this.released ? [t.accent, 700, () => div().frames([..."⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"], 80), this.keys.includes("enter") ? "Finishing… then Enter" : "Finishing…"]
-      : this.audio.length ? ["#e5484d", 1100, bars, this.preview || "Listening · let go to finish"]
-      : ["#f5a524", 500, bars, "Starting mic… keep holding"];
+      : this.audio.length ? ["#e5484d", 1100, bars, this.preview || (this.manual ? "Listening · click the mic to finish" : "Listening · let go to finish")]
+      : ["#f5a524", 500, bars, this.manual ? "Starting mic…" : "Starting mic… keep holding"];
     return v_flex().id("voice").size_full().justify_end().track_focus(this.keyboard)
       .on_key_down((e, cx) => {
         cx.stop_propagation();
@@ -327,7 +372,7 @@ export default class Voice extends View {
         else if (e.key === "space" && !this.released) heard = Date.now();
         else if (!e.is_held && (e.key !== "space" || this.keys.length)) this.keys.push(e.keystroke); // (the text ends with a space already)
       })
-      .on_key_up((e) => { if (e.key === "space") this.release(); })
+      .on_key_up((e) => { if (e.key === "space" && !this.manual) this.release(); })
       .child(h_flex().relative().px(12).py(6).gap(8).items_end().rounded(15).bg(t.popover).border(1).border_color(t.border).text_size(12).text_color(t.foreground)
         .child(div().absolute().inset_0().rounded(15).bg(color).loop("opacity", { from: 0.08, to: 0.25, period }))
         .child(div().flex_none().text_color(color).child(sign()))
