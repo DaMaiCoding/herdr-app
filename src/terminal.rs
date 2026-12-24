@@ -1218,11 +1218,22 @@ impl TerminalView {
     }
 
     pub fn send_key(&mut self, keys: &str, cx: &mut Context<Self>) -> Result<(), String> {
-        let event = synthetic_key(keys)?;
+        // A single character outside keys.json's key names (e.g. a CJK
+        // character in a filename) is text to type, not a named key.
+        let typed = typed_text(keys);
+        let event = match typed {
+            Some(_) => None,
+            None => Some(synthetic_key(keys)?),
+        };
         if self.grid.borrow().channel.is_none() {
             return Err(format!("terminal {:?} has no attached input channel", self.address));
         }
-        self.send_key_event(&event, true, cx);
+        if let Some(text) = typed {
+            self.clear_selection(cx);
+            self.send(text.as_bytes());
+        } else if let Some(event) = event {
+            self.send_key_event(&event, true, cx);
+        }
         Ok(())
     }
 
@@ -1987,6 +1998,15 @@ fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> 
     }
     let keystroke = Keystroke::parse("ctrl-v").ok()?;
     key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+}
+
+/// keys.json names ASCII keys; any other single printable character is typed as text.
+fn typed_text(keys: &str) -> Option<&str> {
+    let mut chars = keys.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if !c.is_ascii() && !c.is_control() => Some(keys),
+        _ => None,
+    }
 }
 
 fn synthetic_key(keys: &str) -> Result<KeyDownEvent, String> {
@@ -6038,6 +6058,11 @@ mod tests {
         }
         for spec in ["ctrl-frobnicate", "ctrl-b ctrl-b", "b->text", ""] {
             assert!(super::synthetic_key(spec).unwrap_err().contains("unknown terminal key"));
+        }
+        assert_eq!(super::typed_text("规"), Some("规"));
+        assert_eq!(super::typed_text("é"), Some("é"));
+        for spec in ["a", "A", "space", "ctrl-b", "规a", "\n"] {
+            assert_eq!(super::typed_text(spec), None, "{spec:?}");
         }
     }
 
