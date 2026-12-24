@@ -54,16 +54,21 @@ const join = (parts) => {
 // folder (the mod's writable area); notch-island polls it and clears a stale file.
 // Writes are coalesced so the 50 ms timer never races itself on the same path.
 let voiceText = null;
-let voiceWriting = false;
+let voiceWriting = 0; // when the write in flight began; 0 when none
+let voiceGen = 0;
 async function flushVoice() {
-  if (voiceWriting || voiceText == null) return;
-  voiceWriting = true;
+  if (voiceText == null) return;
+  // A write started in a view that has since been torn down may never settle;
+  // don't let its latch swallow later states (retry after a moment).
+  if (voiceWriting && Date.now() - voiceWriting < 400) return;
+  const gen = ++voiceGen;
+  voiceWriting = Date.now();
   const text = voiceText;
   voiceText = null;
   try {
     await fs.writeFile(`${appHome()}/data/voice-state.json`, text);
   } catch {}
-  voiceWriting = false;
+  if (gen === voiceGen) voiceWriting = 0;
   if (voiceText != null) flushVoice();
 }
 function publishVoice(state) {
@@ -176,16 +181,17 @@ const EVERYDAY = "A|An|The|And|But|Or|So|Because|Then|Than|That|This|These|Those
   "With|Without|By|As|About|Into|Is|Are|Was|Were|Be|Been|Do|Does|Did|Have|Has|Had|Can|Could|Should|Would|Won|Not|No|My|Your|Our|Their|His|Her|Its|Like|Just|Also|Maybe|Even|Only|After|Before|Once|Let|More|Some|Any|All";
 const RESUMED = new RegExp(String.raw`(?<=[^.!?。！？"”’)\s]|\.\.\.)\n+ (${EVERYDAY})(?=n't|\b)`, "g");
 
-async function transcribe(c, wav) {
+async function transcribe(c, wav, audioCtx) {
   if (wav.length > MOST) { // in halves, then
     const half = (wav.length >> 2) * 2;
     return `${await transcribe(c, wav.subarray(0, half))} ${await transcribe(c, join([wav.subarray(0, 44), wav.subarray(half)]))}`;
   }
   const field = (name, value) => `--voice\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}`;
+  const ctx = audioCtx ? `${field("audio_ctx", String(audioCtx))}\r\n` : "";
   const r = await fetch(`http://127.0.0.1:${c.port}/inference`, {
     method: "POST",
     headers: { "Content-Type": "multipart/form-data; boundary=voice" },
-    body: join([Buffer.from(`${field("language", c.language)}\r\n${field("prompt", c.prompt)}\r\n${field('file"; filename="take.wav', "")}`), wav, Buffer.from("\r\n--voice--\r\n")]),
+    body: join([Buffer.from(`${field("language", c.language)}\r\n${field("prompt", c.prompt)}\r\n${ctx}${field('file"; filename="take.wav', "")}`), wav, Buffer.from("\r\n--voice--\r\n")]),
   });
   const { text, error } = await r.json();
   if (error) throw new Error(`whisper-server: ${error}`);
@@ -257,6 +263,12 @@ export default class Voice extends View {
       } catch (e) { complain(e); }
     });
     this.times = [0, 0, 0]; // of the last three Spaces
+    cx.spawn(async (cx) => { // drain a state write left pending by a closing take
+      for (;;) {
+        await cx.sleep(250);
+        flushVoice();
+      }
+    });
     cx.spawn(async () => {
       for (;;) {
         const cmd = await nextCommand();
@@ -317,8 +329,10 @@ export default class Voice extends View {
     this.takeStart = Date.now();
     this.soundAt = 0; // last chunk with real sound, not digital silence
     this.started = true;
+    this.closed = false;
     this.publishState();
     cx.timer.every(50, (cx) => {
+      if (this.closed) return;
       if (!this.manual && Date.now() - heard > LOST) this.release();
       if (this.manual && !this.released && this.audio.length && !this.soundAt && Date.now() - this.takeStart > SILENT_STOP) {
         this.fail(new Error(NO_MIC_SOUND));
@@ -347,7 +361,8 @@ export default class Voice extends View {
           if (peakOf(wav.subarray(44)) <= SOUND_PEAK) throw new Error(NO_MIC_SOUND);
           fs.writeFile(`${appHome()}/data/voice-last.wav`, wav.subarray(0, MOST));
           await startServer(cx, c);
-          const text = await transcribe(c, wav);
+          // Short takes fit in a smaller encoder window: about 3x faster, same words.
+          const text = await transcribe(c, wav, wav.length <= SECOND * 9.5 ? 512 : undefined);
           fs.writeFile(`${appHome()}/data/voice-last.json`, JSON.stringify({ seconds: wav.length / SECOND, finish: Date.now() - this.released, preview: this.preview, text }, null, 1));
           if (text) await this.type(cx, terminal, text);
           this.text = text;
@@ -380,7 +395,7 @@ export default class Voice extends View {
 
   // The notch's view of this take: phase, loudness meter, live preview, target, error.
   publishState() {
-    if (!this.started) return;
+    if (!this.started || this.closed) return;
     const phase = this.error ? "error" : this.done ? "done" : this.released ? "finishing" : this.audio && this.audio.length ? "listening" : "starting";
     setVoicePhase(phase);
     publishVoice({
@@ -422,7 +437,9 @@ export default class Voice extends View {
       asked = wav.length;
       let words = null;
       try {
-        words = await transcribe(c, join([wav.subarray(0, 44), wav.subarray(from, to)]));
+        // Preview windows are short; a 512-frame encoder window (~10 s) is plenty
+        // and takes ~1 s per request on CPU instead of the full 30 s padding.
+        words = await transcribe(c, join([wav.subarray(0, 44), wav.subarray(from, to)]), 512);
       } catch {}
       if (this.released) break;
       if (words == null) continue; // the request failed: keep the last words
@@ -451,6 +468,7 @@ export default class Voice extends View {
 
   // The pill closes after its take or on Escape, and whatever it was doing stops. A layout switch closes every window.
   async close(cx) {
+    this.closed = true;
     this.mic?.close();
     if (this.keyboard) this.release();
     if (active === this) active = null;
