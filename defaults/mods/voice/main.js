@@ -17,7 +17,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { Buffer } from "buffer";
 import net from "net";
 import * as fs from "fs/promises";
-import { appHome, checking, closeOverlay, exec, focused, hc, home, nextCommand, notify, openOverlay, props, readTextFile, run, setShared, settings, theme, window as app, writeTextFile } from "herdr";
+import { appHome, checking, closeOverlay, exec, focused, hc, home, layout, nextCommand, notify, openOverlay, props, readTextFile, run, setShared, settings, theme, window as app, writeTextFile } from "herdr";
 
 const LOST = 700;     // ms without a key repeat: you let go, but another window got the key-up
 const TAIL = 350;     // ms recorded after you let go: the end of the last word
@@ -68,10 +68,41 @@ function setVoicePhase(phase) {
   try { setShared("voice.phase", phase); } catch {}
 }
 
-// Open the take window: at the bottom center, same size for Space and the mic button.
+// How much fixed chrome the layout keeps along the bottom (a status row, say).
+// The layout tree is what the window draws (sizes in logical px); the voice pill
+// sits above this so on a narrow screen it never covers the bottom bar's buttons.
+function bottomInset() {
+  const px = (n) => (n && !n.hidden && n.size && typeof n.size.px === "number" ? n.size.px : 0);
+  const flex = (n) => n && !n.hidden && (!n.size || n.size.weight != null);
+  const walk = (n) => {
+    if (!n || n.hidden || typeof n !== "object") return 0;
+    const kids = (Array.isArray(n.children) ? n.children : []).filter((c) => c && !c.hidden);
+    if (n.type === "column") {
+      let last = -1;
+      for (let i = 0; i < kids.length; i++) if (flex(kids[i])) last = i;
+      if (last < 0) return 0;
+      let sum = 0;
+      for (let i = last + 1; i < kids.length; i++) sum += px(kids[i]);
+      return sum;
+    }
+    if (n.type === "row") {
+      const main = kids.find(flex);
+      return main ? walk(main) : 0;
+    }
+    if (n.type === "stack") {
+      const active = kids.find((c) => c.id === n.active) ?? kids[0];
+      return active ? walk(active) : 0;
+    }
+    return 0;
+  };
+  try { return Math.max(0, Math.round(walk(layout()) || 0)); } catch { return 0; }
+}
+
+// Open the take window: bottom center, above the layout's bottom bar, same spot for Space and the mic button.
 function showTake(terminal, manual) {
   const { zoom } = settings(), size = window.viewport_size(), width = Math.min(640, size.width / zoom - 16), height = 210;
-  openOverlay({ mod: "voice", kind: "window", frame: "none", width, height, at: { x: (size.width - width * zoom) / 2, y: size.height - (height + 8) * zoom }, props: { terminal, take: true, manual } });
+  const y = size.height - (height + 8 + bottomInset()) * zoom;
+  openOverlay({ mod: "voice", kind: "window", frame: "none", width, height, at: { x: (size.width - width * zoom) / 2, y }, props: { terminal, take: true, manual } });
 }
 
 // ~/.herdr-voice/config.json: the installer writes the paths; README.md explains the rest.
