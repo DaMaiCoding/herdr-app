@@ -182,11 +182,11 @@ mod imp {
         let mut pt = POINT { x: 0, y: 0 };
         unsafe {
             AppendMenuW(menu, MF_STRING, ID_SHOW, show.as_ptr());
-            AppendMenuW(menu, MF_STRING, ID_RESTART, restart.as_ptr());
             AppendMenuW(menu, MF_STRING | if notch_on { MF_CHECKED } else { 0 }, ID_NOTCH, notch.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
             AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, version.as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+            AppendMenuW(menu, MF_STRING, ID_RESTART, restart.as_ptr());
             AppendMenuW(menu, MF_STRING, ID_QUIT, close.as_ptr());
             GetCursorPos(&mut pt);
             // The documented tray-menu dance: make our window foreground first
