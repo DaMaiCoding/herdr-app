@@ -23,6 +23,9 @@ const LOST = 700;     // ms without a key repeat: you let go, but another window
 const TAIL = 350;     // ms recorded after you let go: the end of the last word
 const SECOND = 32000; // bytes of audio: 16 kHz, 16 bit, mono
 const MOST = 8e6;     // bytes Herdr sends or saves in one go (8 MiB, really): 4 minutes
+const SOUND_PEAK = 64; // int16 amplitude that counts as sound, not a silent/denied microphone
+const SILENT_STOP = 8000; // ms of a click-started take with no sound before it gives up
+const NO_MIC_SOUND = "没有检测到麦克风声音：请检查系统麦克风权限或输入设备";
 
 let listener = null;  // the copy that listens for Space
 let heard = 0;        // when the Space held for a take last repeated; 0 when none is held
@@ -113,7 +116,7 @@ async function openMic(cx, c) {
     await cx.sleep(30);
     if (mic) return mic;
   }
-  throw new Error(ended ?? "the microphone didn't start");
+  throw new Error(ended || "麦克风没有响应：请检查系统麦克风权限和火绒麦克风保护");
 }
 
 // whisper-server keeps the model loaded. Herdr's core runs it; the name is unique there, so there's never a second one.
@@ -157,6 +160,18 @@ function loudness(chunk) {
   let sum = 1;
   for (let i = 0; i + 1 < chunk.length; i += 8) sum += v.getInt16(i, true) ** 2;
   return Math.min(1, Math.max(0, Math.log10((sum * 8) / chunk.length) / 4 - 0.75));
+}
+
+// The largest absolute sample in 16-bit PCM. A blocked/missing mic sends
+// digital silence (peak 0-1), which Whisper would otherwise turn into words.
+function peakOf(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let peak = 0;
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    const a = Math.abs(v.getInt16(i, true));
+    if (a > peak) peak = a;
+  }
+  return peak;
 }
 
 export default class Voice extends View {
@@ -242,10 +257,15 @@ export default class Voice extends View {
     this.text = "";
     this.keys = []; // pressed before the text is in
     this.error = "";
+    this.takeStart = Date.now();
+    this.soundAt = 0; // last chunk with real sound, not digital silence
     this.started = true;
     this.publishState();
     cx.timer.every(50, (cx) => {
       if (!this.manual && Date.now() - heard > LOST) this.release();
+      if (this.manual && !this.released && this.audio.length && !this.soundAt && Date.now() - this.takeStart > SILENT_STOP) {
+        this.fail(new Error(NO_MIC_SOUND));
+      }
       if (Date.now() - this.released > TAIL) this.mic?.close();
       this.publishState();
       cx.notify();
@@ -260,10 +280,12 @@ export default class Voice extends View {
         cx.spawn((cx) => this.follow(cx, c));
         for (let chunk; (chunk = await socket.read(65536).catch(() => null)); ) {
           this.audio.push(chunk);
+          if (peakOf(chunk) > SOUND_PEAK) this.soundAt = Date.now();
           this.levels = [...this.levels.slice(1), loudness(chunk)];
         }
         const wav = join(this.audio);
-        if (wav.length > SECOND / 2) {
+        if (!this.error && wav.length > SECOND / 2) {
+          if (peakOf(wav.subarray(44)) <= SOUND_PEAK) throw new Error(NO_MIC_SOUND);
           fs.writeFile(`${appHome()}/data/voice-last.wav`, wav.subarray(0, MOST));
           await startServer(cx, c);
           const text = await transcribe(c, wav);
@@ -272,7 +294,7 @@ export default class Voice extends View {
           this.text = text;
           this.done = !!text;
           this.publishState();
-        } else if (!(this.released - start < 1000)) throw new Error("no sound from the microphone");
+        } else if (!this.error && !(this.released - start < 1000)) throw new Error(NO_MIC_SOUND);
         for (const keys of this.keys) run("terminal.send_key", { keys, terminal });
         if (this.done) {
           run("pane.focus", { terminal }); // the keyboard goes back
@@ -280,14 +302,21 @@ export default class Voice extends View {
           await cx.sleep(900);
         }
       } catch (e) {
-        this.error = String(e?.message ?? e);
-        this.publishState();
-        complain(e);
-        firstMic = null; // it may have been unplugged: look again next time
+        this.fail(e);
       }
       while (!this.released) await cx.sleep(50); // it failed while you hold Space: don't start over
+      if (this.error) await cx.sleep(1200); // leave the error up long enough to read it once
       closeOverlay(overlay);
     });
+  }
+
+  fail(e) {
+    if (this.error) return;
+    this.error = String(e?.message ?? e);
+    this.publishState();
+    complain(e);
+    firstMic = null; // it may have been unplugged: look again next time
+    if (this.manual) this.release(); // a click-started take has no key-up to wait for
   }
 
   // The notch's view of this take: phase, loudness meter, live preview, target, error.
@@ -317,6 +346,7 @@ export default class Voice extends View {
   async follow(cx, c) {
     await startServer(cx, c);
     for (let from = 44, before = ""; !this.released; await cx.sleep(150)) {
+      if (!this.soundAt) continue; // silence: don't let Whisper invent preview words
       const wav = join(this.audio);
       if (wav.length - from < SECOND) continue;
       const words = await transcribe(c, join([wav.subarray(0, 44), wav.subarray(from)])).catch(() => "");
