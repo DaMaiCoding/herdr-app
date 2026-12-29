@@ -331,12 +331,13 @@ mod tests {
         symlink("folder", root.join("to-folder")).unwrap();
         symlink("中文 名.txt", root.join("to-file")).unwrap();
         symlink("gone", root.join("dangling")).unwrap();
-        symlink("folder", root.join("folder/loop")).unwrap();
+        symlink(".", root.join("folder/loop")).unwrap();
         assert_eq!(kind(&root, "to-folder"), Some(true));
         assert_eq!(kind(&root, "to-file"), Some(false));
         assert_eq!(kind(&root, "dangling"), Some(false), "a dangling link is not a folder");
-        let folder = list_dir(&root.join("folder")).unwrap();
-        assert_eq!(folder, vec![("loop".to_owned(), true)], "a cycle lists once without walking");
+        let mut folder = list_dir(&root.join("folder")).unwrap();
+        folder.sort();
+        assert_eq!(folder, vec![("inner".to_owned(), true), ("loop".to_owned(), true), ("note.txt".to_owned(), false)], "a cycle lists once without walking");
         std::fs::remove_dir_all(root).unwrap();
     }
 

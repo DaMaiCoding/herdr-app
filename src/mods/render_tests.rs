@@ -290,11 +290,11 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 {
                     Some(json!({"code":128,"stdout":"","stderr":"fixture: not a git repository"}))
                 }
-                // The files panel lists a local folder natively, straight off the disk.
-                "listDirectory" => first.as_str().and_then(|path| {
-                    crate::mod_files::list_dir(std::path::Path::new(path)).ok()
-                        .map(|entries| json!(entries.into_iter().map(|(name, dir)| json!({ "name": name, "dir": dir })).collect::<Vec<_>>()))
-                }),
+                // The files panel lists a local folder natively: the fixture
+                // answers with the same entries the sh path hands back.
+                "listDirectory" if first == "/fixture/project" => {
+                    Some(json!([{ "name": "src", "dir": true }, { "name": "README.md", "dir": false }]))
+                }
                 _ => None,
             };
             let result = if let Some(reply) = reply {
