@@ -1516,6 +1516,9 @@ All of it is in `herdr.d.ts`. In short:
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.
 - Files: `readTextFile(path, { on })` (here, or on that machine),
+  `listDirectory(path)` (here only: up to 501 `{ name, dir }` entries, `.git`
+  skipped, a link to a folder counted as one — no process spawn, so a panel
+  can list whole trees; other machines go through `exec("sh", ...)`),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything
   under `dir` changes. In WSL, use Linux paths for guest files and watch results.

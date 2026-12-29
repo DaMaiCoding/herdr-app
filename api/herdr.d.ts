@@ -27,6 +27,10 @@ export function checking(): boolean;
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;
+/** Lists one folder on this machine, up to 501 entries, `.git` skipped, a link
+ *  to a folder counted as one. Runs off the UI thread. Other machines and WSL
+ *  guests list through `exec("sh", ...)` instead. */
+export function listDirectory(path: string): Promise<{ name: string; dir: boolean }[]>;
 /** Writes UTF-8 text only if it still matches expected (null creates a new file).
  * Rejects on a stale snapshot; existing files are replaced atomically. */
 export function writeTextFile(path: string, text: string, expected: string | null): Promise<null>;

@@ -240,7 +240,7 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
     module = module.async_function("nextCommand", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.async_function("nextSystemNotificationClick", |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
     module = module.cancellable_async_function("watchFolder", HostValue::Array(vec![]), |_| Ok(std::future::pending::<herdr_shell::HostResult>()));
-    for name in ["exec", "hc", "readTextFile", "writeTextFile", "sendFeedback"] {
+    for name in ["exec", "hc", "readTextFile", "listDirectory", "writeTextFile", "sendFeedback"] {
         let calls = calls.clone();
         module = module.async_function(name, move |a| {
             let first = a.get(0).map(from_host).unwrap_or(Value::Null);
@@ -290,6 +290,11 @@ fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostMod
                 {
                     Some(json!({"code":128,"stdout":"","stderr":"fixture: not a git repository"}))
                 }
+                // The files panel lists a local folder natively, straight off the disk.
+                "listDirectory" => first.as_str().and_then(|path| {
+                    crate::mod_files::list_dir(std::path::Path::new(path)).ok()
+                        .map(|entries| json!(entries.into_iter().map(|(name, dir)| json!({ "name": name, "dir": dir })).collect::<Vec<_>>()))
+                }),
                 _ => None,
             };
             let result = if let Some(reply) = reply {
@@ -395,11 +400,13 @@ fn changes_retries_when_the_files_copy_owning_its_git_scan_closes_or_reloads(cx:
             let mut values = fixture(true, Value::Null, updates("current", "current"));
             values.insert("focused".into(), Value::Null);
             let herdr = module(values, Rc::new(RefCell::new(Calls::default())))
+                .async_function("listDirectory", move |a| {
+                    assert_eq!(a.string(0)?, "/fixture/project");
+                    Ok(std::future::ready(Ok(to_host(&json!([{ "name": "recovered.txt", "dir": false }])))))
+                })
                 .async_function("exec", move |a| {
                     let args = strings(a.get(1));
-                    let (output, blocked) = if a.string(0)? == "sh" {
-                        ("f\0recovered.txt\0", false)
-                    } else if args.iter().any(|arg| arg == "--show-toplevel") {
+                    let (output, blocked) = if args.iter().any(|arg| arg == "--show-toplevel") {
                         ("/fixture/project\n", false)
                     } else {
                         assert!(args.iter().any(|arg| arg == "status"), "{args:?}");

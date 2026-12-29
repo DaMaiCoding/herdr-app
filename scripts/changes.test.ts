@@ -27,13 +27,12 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "listDirectory", "watchFolder", "window", "globalThis", "Date",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
     () => [{ active: true, folder: at.cwd, machine: null }], () => [], () => null,
     async (command: string, args: string[], { cwd }: { cwd: string }) => {
-      if (command === "sh") return { code: 0, stdout: [...directoryEntries].map(entry => `f\0${entry}\0`).join(""), stderr: "" };
       const repo = /^\/repo-[ab]/.exec(cwd)?.[0];
       if (!repo) return { code: 128, stdout: "", stderr: "not a git repository" };
       if (args.includes("--show-toplevel")) return { code: 0, stdout: `${repo}\n`, stderr: "" };
@@ -52,6 +51,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       await answer.wait;
       return answer.text;
     },
+    async () => [...directoryEntries].map(entry => ({ name: entry, dir: false })),
     () => {
       let deliver!: (paths: string[]) => void;
       const promise = new Promise<string[]>(resolve => { deliver = resolve; watches.add(resolve); });

@@ -1469,6 +1469,13 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
             })
         })
+        .async_function("listDirectory", |a| {
+            let path = a.string(0)?.to_owned();
+            Ok(async move {
+                let entries = crate::mod_files::list_dir_async(path).await.map_err(HostError::new)?;
+                Ok(to_host(&entries.into_iter().map(|(name, dir)| json!({ "name": name, "dir": dir })).collect::<Vec<_>>().into()))
+            })
+        })
         .async_function("writeTextFile", |a| {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
             let path = a.string(0)?.to_owned();
