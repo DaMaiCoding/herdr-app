@@ -195,6 +195,7 @@ pub fn list_dir_async(path: String) -> impl std::future::Future<Output = Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     #[test]
     fn guest_write_paths_preserve_linux_names_and_leave_host_files_native() {
         let host = Path::new(r"C:\Herdr\settings.json");
