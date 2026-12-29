@@ -27,7 +27,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
   let now = 1;
   const sleepers: { at: number, wake: () => void }[] = [];
   const watches = new Set<(paths: string[]) => void>();
-  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "listDirectory", "watchFolder", "window", "globalThis", "Date",
+  const define = (source: string) => new Function("View", "InputState", "spaces", "panes", "focused", "exec", "readTextFile", "settings", "listDirectory", "watchFolder", "window", "globalThis", "Date",
     source.replace(/^import .*;\n/gm, "").replace("export default class", "return class"))(
     class {},
     { new: () => ({ on() {}, value: () => "", set_value() {} }) },
@@ -51,6 +51,7 @@ async function panel(statuses: Record<string, Answer<{ files: string[] }>[]> = {
       await answer.wait;
       return answer.text;
     },
+    () => null,
     async () => [...directoryEntries].map(entry => ({ name: entry, dir: false })),
     () => {
       let deliver!: (paths: string[]) => void;
