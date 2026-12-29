@@ -183,6 +183,8 @@ export default class Files extends View {
         // folders can load at once (the shell paths pay one spawn each).
         await Promise.all(["", ...this.folders].map(path => this.loadFolder(path, context)));
         if (!this.current(context)) return;
+        // Paint the tree as soon as the listings land; Git marks follow later.
+        cx.notify();
         const toplevel = await top;
         if (!this.current(context)) return;
         const marks = {};
