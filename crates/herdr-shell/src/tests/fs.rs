@@ -41,10 +41,16 @@ export default class Probe extends View {
         await fs.mkdir("nested/deeper", { recursive: true });
         const nested = await fs.exists("nested/deeper");
 
+        await fs.rename("bytes.bin", "nested/moved.bin");
+        const moved = await fs.readFile("nested/moved.bin");
+        const renamed =
+          !(await fs.exists("bytes.bin")) &&
+          [...moved].join(",") === [...bytes].join(",");
+
         await fs.unlink("notes.txt");
         const gone = !(await fs.exists("notes.txt"));
 
-        this.state = `${back}|${bytes instanceof Uint8Array}:${[...bytes].join(",")}|${names.join(",")}|${entryShape}|${there}|${nested}|${gone}`;
+        this.state = `${back}|${bytes instanceof Uint8Array}:${[...bytes].join(",")}|${names.join(",")}|${entryShape}|${there}|${nested}|${gone}|${renamed}`;
       } catch (error) {
         this.state = `failed: ${error.message}`;
       }
@@ -112,7 +118,7 @@ fn every_fs_call_settles_through_a_promise(cx: &mut TestAppContext) {
 
     let after = snapshot_text(&mut context, &view);
     assert!(
-        after.contains("hello|true:0,255,42|bytes.bin,notes.txt|true|true|true|true"),
+        after.contains("hello|true:0,255,42|bytes.bin,notes.txt|true|true|true|true|true"),
         "the round trip did not settle as expected: {after}"
     );
 

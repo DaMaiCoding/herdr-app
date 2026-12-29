@@ -1,7 +1,7 @@
 use std::{io::Read as _, time::Duration};
 
 use rquickjs::{
-    Ctx, Exception, FromJs, Function, IntoJs, Object, Promise, Result, TypedArray, Value,
+    Ctx, Exception, FromJs, Function, IntoJs, Object, Promise, Result, Value,
     function::{Func, Opt},
 };
 
@@ -176,19 +176,8 @@ fn parse_body<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Vec<u8>> {
     if value.is_string() {
         return limited_body(ctx, String::from_js(ctx, value)?.into_bytes());
     }
-    let bytes = TypedArray::<u8>::from_js(ctx, value).map_err(|_| {
-        Exception::throw_type(
-            ctx,
-            "fetch(url, options).body expects a string or Uint8Array",
-        )
-    })?;
-    let bytes = bytes.as_bytes().ok_or_else(|| {
-        Exception::throw_type(
-            ctx,
-            "fetch(url, options).body received a detached Uint8Array",
-        )
-    })?;
-    limited_body(ctx, bytes.to_vec())
+    let bytes = super::super::bytes::copy_uint8_array(ctx, value, "fetch(url, options).body")?;
+    limited_body(ctx, bytes)
 }
 
 fn limited_body<'js>(ctx: &Ctx<'js>, body: Vec<u8>) -> Result<Vec<u8>> {

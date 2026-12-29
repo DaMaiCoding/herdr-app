@@ -100,6 +100,7 @@ import {
   checking,
   readTextFile,
   writeTextFile,
+  listDirectory,
   knownAgents,
   pickFolder,
   pickFiles,
@@ -124,6 +125,7 @@ import {
   withdrawSystemNotification,
   nextSystemNotificationClick,
   placement,
+  cursor,
   theme as herdrTheme,
   themes,
   fonts,
@@ -140,6 +142,11 @@ import {
   keys,
   openOverlay,
   closeOverlay,
+  openWindow,
+  setWindowFrame,
+  setWindowRegion,
+  closeWindow,
+  windows,
   notify,
   props as herdrProps,
   shared,
@@ -454,6 +461,7 @@ export default class KitchenSink extends View {
     systemNotify({ tag: "ks", title: "Kitchen Sink", body: "Loaded" });
     withdrawSystemNotification("ks");
     void placement();
+    void cursor();
     void herdrTheme();
     void themes();
     void fonts();
@@ -468,6 +476,11 @@ export default class KitchenSink extends View {
     void keys();
     const overlayId = openOverlay({ mod: "kitchen-sink", kind: "dialog", width: 320, height: 240 });
     closeOverlay(overlayId);
+    void windows();
+    const windowId = openWindow({ mod: "kitchen-sink", width: 120, height: 40 });
+    setWindowFrame(windowId, { width: 160, height: 48 });
+    setWindowRegion(windowId, null);
+    closeWindow(windowId);
     notify({ title: "Kitchen Sink", body: "Loaded", level: "info" });
     void herdrProps();
     setShared("ks-key", { ok: true });
@@ -491,6 +504,7 @@ export default class KitchenSink extends View {
       await hc(["version"]);
       await readTextFile("/fixture/app/settings.json");
       await writeTextFile("/fixture/app/ks.txt", "ok", null);
+      await listDirectory("/fixture/project");
       await knownAgents();
       await pickFolder({ prompt: "Pick" });
       await pickFiles({ prompt: "Pick", multiple: true });

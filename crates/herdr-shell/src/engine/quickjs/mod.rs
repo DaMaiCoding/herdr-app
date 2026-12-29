@@ -1067,6 +1067,7 @@ impl Drop for NestedFlushGuard<'_> {
     }
 }
 
+mod bytes;
 mod dock_api;
 mod entity_api;
 pub(crate) mod host;
